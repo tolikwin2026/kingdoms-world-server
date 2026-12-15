@@ -141,7 +141,7 @@ app.post('/api/register', async (req, res) => {
     const role = isFirst ? 'admin' : 'player';
 
     // Раса (по умолчанию human)
-    const raceValue = race || 'human';
+    const raceValue = race || null;
 
     const playerRes = await pool.query(
       'INSERT INTO players (username, email, password_hash, role, race, crystals) VALUES ($1, $2, $3, $4, $5, 0) RETURNING id, username, email, role, race, crystals',
@@ -269,9 +269,9 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       cost[res] = Math.floor(val * multiplier);
     }
 
-    for (const [res, val] of Object.entries(cost)) {
-      if (city[res] < val) return res.status(400).json({ error: `Не хватает ${res}` });
-    }
+    for (const [resource, val] of Object.entries(cost)) {
+  if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
+}
 
     // Списываем ресурсы
     for (const [res, val] of Object.entries(cost)) {
@@ -404,6 +404,38 @@ setInterval(async () => {
     console.error('Ошибка производства:', err);
   }
 }, 3000);
+
+// ============ ВЫБОР РАСЫ ============
+app.post('/api/set-race', authenticateToken, async (req, res) => {
+  try {
+    const { race } = req.body;
+    const allowedRaces = ['human', 'dwarf', 'barbarian', 'orc'];
+    if (!allowedRaces.includes(race)) {
+      return res.status(400).json({ error: 'Недопустимая раса' });
+    }
+
+    const userId = req.user.id || req.user.userId;
+
+    const result = await pool.query(
+      `UPDATE players SET race = $1 WHERE id = $2 AND race IS NULL RETURNING id, username, email, role, race, crystals`,
+      [race, userId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({ error: 'Раса уже выбрана или игрок не найден' });
+    }
+
+    await pool.query(
+      'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [userId, `Вы выбрали расу: ${race}`]
+    );
+
+    res.json({ success: true, player: result.rows[0] });
+  } catch (err) {
+    console.error('Ошибка выбора расы:', err);
+    res.status(500).json({ error: 'Ошибка сохранения расы' });
+  }
+});
 
 // ============ ЗАПУСК СЕРВЕРА ============
 const server = http.createServer(app);
