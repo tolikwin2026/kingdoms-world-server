@@ -1,0 +1,421 @@
+const express = require('express');
+const { Pool } = require('pg');
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const cors = require('cors');
+const { WebSocketServer } = require('ws');
+const http = require('http');
+require('dotenv').config();
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || 'kingdoms-secret-key-2024';
+
+// ============ БАЗА ДАННЫХ ============
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
+});
+
+// ============ ПРОВЕРКА БАЗЫ ============
+async function initDB() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS players (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(50) UNIQUE NOT NULL,
+        email VARCHAR(100) UNIQUE,
+        password_hash VARCHAR(255) NOT NULL,
+        role VARCHAR(20) DEFAULT 'player',
+        race VARCHAR(20) DEFAULT 'human',
+        crystals INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS cities (
+        id SERIAL PRIMARY KEY,
+        player_id INTEGER REFERENCES players(id) ON DELETE CASCADE,
+        name VARCHAR(100) DEFAULT 'Эльдорас',
+        level INTEGER DEFAULT 1,
+        gold INTEGER DEFAULT 300,
+        wood INTEGER DEFAULT 400,
+        stone INTEGER DEFAULT 300,
+        food INTEGER DEFAULT 300,
+        science INTEGER DEFAULT 0,
+        population INTEGER DEFAULT 10,
+        max_population INTEGER DEFAULT 50,
+        storage_limit INTEGER DEFAULT 2000,
+        x INTEGER DEFAULT 5,
+        y INTEGER DEFAULT 5,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS buildings (
+        id SERIAL PRIMARY KEY,
+        city_id INTEGER REFERENCES cities(id) ON DELETE CASCADE,
+        type VARCHAR(50) NOT NULL,
+        level INTEGER DEFAULT 0,
+        UNIQUE(city_id, type)
+      );
+      CREATE TABLE IF NOT EXISTS armies (
+        id SERIAL PRIMARY KEY,
+        city_id INTEGER REFERENCES cities(id) ON DELETE CASCADE,
+        unit_type VARCHAR(50) NOT NULL,
+        count INTEGER DEFAULT 0,
+        UNIQUE(city_id, unit_type)
+      );
+      CREATE TABLE IF NOT EXISTS map_cells (
+        id SERIAL PRIMARY KEY,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        type VARCHAR(20) DEFAULT 'empty',
+        owner_city_id INTEGER REFERENCES cities(id) ON DELETE SET NULL,
+        name VARCHAR(100),
+        UNIQUE(x, y)
+      );
+      CREATE TABLE IF NOT EXISTS event_log (
+        id SERIAL PRIMARY KEY,
+        player_id INTEGER REFERENCES players(id) ON DELETE CASCADE,
+        message TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    // Начальная карта 10×10
+    for (let x = 0; x < 10; x++) {
+      for (let y = 0; y < 10; y++) {
+        let type = 'empty';
+        let name = null;
+        if (x === 5 && y === 5) { type = 'city'; name = 'Эльдорас'; }
+        else if (Math.random() < 0.12) { type = 'resource'; name = 'Ресурсы'; }
+        else if (Math.random() < 0.06) { type = 'enemy'; name = 'Враг'; }
+        else if (Math.random() < 0.04) { type = 'neutral'; name = 'Нейтрал'; }
+        await pool.query(
+          `INSERT INTO map_cells (x, y, type, name) VALUES ($1, $2, $3, $4) ON CONFLICT (x, y) DO NOTHING`,
+          [x, y, type, name]
+        );
+      }
+    }
+    console.log('База данных инициализирована');
+  } catch (err) {
+    console.error('Ошибка инициализации БД:', err);
+  }
+}
+
+// ============ АУТЕНТИФИКАЦИЯ ============
+function authenticateToken(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) return res.status(401).json({ error: 'Нет токена' });
+  jwt.verify(token, JWT_SECRET, (err, user) => {
+    if (err) return res.status(403).json({ error: 'Неверный токен' });
+    req.user = user;
+    next();
+  });
+}
+
+function isAdmin(req, res, next) {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Только для админа' });
+  next();
+}
+
+// ============ РЕГИСТРАЦИЯ ============
+app.post('/api/register', async (req, res) => {
+  try {
+    const { username, password, email, race } = req.body;
+    if (!username || !password) return res.status(400).json({ error: 'Введите имя и пароль' });
+    if (!email || !email.includes('@')) return res.status(400).json({ error: 'Введите корректный email' });
+
+    const existing = await pool.query('SELECT id FROM players WHERE username = $1', [username]);
+    if (existing.rows.length > 0) return res.status(400).json({ error: 'Имя уже занято' });
+
+    const existingEmail = await pool.query('SELECT id FROM players WHERE email = $1', [email]);
+    if (existingEmail.rows.length > 0) return res.status(400).json({ error: 'Email уже используется' });
+
+    const hash = await bcrypt.hash(password, 10);
+
+    // Первый игрок становится админом
+    const countRes = await pool.query('SELECT COUNT(*) FROM players');
+    const isFirst = parseInt(countRes.rows[0].count) === 0;
+    const role = isFirst ? 'admin' : 'player';
+
+    // Раса (по умолчанию human)
+    const raceValue = race || 'human';
+
+    const playerRes = await pool.query(
+      'INSERT INTO players (username, email, password_hash, role, race, crystals) VALUES ($1, $2, $3, $4, $5, 0) RETURNING id, username, email, role, race, crystals',
+      [username, email, hash, role, raceValue]
+    );
+    const player = playerRes.rows[0];
+
+    // Создаём город
+    const cityRes = await pool.query(
+      `INSERT INTO cities (player_id, name, x, y) VALUES ($1, $2, $3, $4) RETURNING id, name, level, gold, wood, stone, food, science, population, max_population, storage_limit, x, y`,
+      [player.id, `Город ${username}`, 5, 5]
+    );
+    const city = cityRes.rows[0];
+
+    // Начальные здания (Ратуша 1 уровня, остальные — 0)
+    const buildingTypes = ['townhall', 'sawmill', 'quarry', 'farm', 'goldmine', 'barracks', 'warehouse', 'alchemist'];
+    for (const type of buildingTypes) {
+      await pool.query(
+        'INSERT INTO buildings (city_id, type, level) VALUES ($1, $2, $3)',
+        [city.id, type, type === 'townhall' ? 1 : 0]
+      );
+    }
+
+    // Начальная армия
+    for (const unit of ['warrior', 'archer', 'cavalry']) {
+      await pool.query('INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, 0)', [city.id, unit]);
+    }
+
+    // Лог
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)', [player.id, `Добро пожаловать, ${username}!`]);
+
+    const token = jwt.sign({ id: player.id, username: player.username, role: player.role }, JWT_SECRET);
+    res.json({ token, player, city });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка регистрации' });
+  }
+});
+
+// ============ ВХОД ============
+app.post('/api/login', async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    const playerRes = await pool.query('SELECT * FROM players WHERE username = $1', [username]);
+    if (playerRes.rows.length === 0) return res.status(400).json({ error: 'Неверное имя или пароль' });
+
+    const player = playerRes.rows[0];
+    const valid = await bcrypt.compare(password, player.password_hash);
+    if (!valid) return res.status(400).json({ error: 'Неверное имя или пароль' });
+
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [player.id]);
+    const city = cityRes.rows[0];
+
+    const token = jwt.sign({ id: player.id, username: player.username, role: player.role }, JWT_SECRET);
+    res.json({ token, player: { id: player.id, username: player.username, email: player.email, role: player.role, race: player.race, crystals: player.crystals }, city });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка входа' });
+  }
+});
+
+// ============ ВОССТАНОВЛЕНИЕ ПАРОЛЯ (заглушка) ============
+app.post('/api/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ error: 'Введите email' });
+    const playerRes = await pool.query('SELECT id, username FROM players WHERE email = $1', [email]);
+    if (playerRes.rows.length === 0) return res.status(400).json({ error: 'Email не найден' });
+    // TODO: отправить письмо с ссылкой на восстановление
+    res.json({ success: true, message: 'Письмо отправлено (заглушка)' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка восстановления' });
+  }
+});
+
+// ============ ПОЛУЧИТЬ СОСТОЯНИЕ ============
+app.get('/api/state', authenticateToken, async (req, res) => {
+  try {
+    const playerRes = await pool.query('SELECT id, username, email, role, race, crystals FROM players WHERE id = $1', [req.user.id]);
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
+    const buildingsRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1', [cityRes.rows[0].id]);
+    const armyRes = await pool.query('SELECT * FROM armies WHERE city_id = $1', [cityRes.rows[0].id]);
+    const logRes = await pool.query('SELECT * FROM event_log WHERE player_id = $1 ORDER BY created_at DESC LIMIT 30', [req.user.id]);
+    const mapRes = await pool.query('SELECT * FROM map_cells ORDER BY y, x');
+
+    res.json({
+      player: playerRes.rows[0],
+      city: cityRes.rows[0],
+      buildings: buildingsRes.rows,
+      army: armyRes.rows,
+      log: logRes.rows,
+      map: mapRes.rows,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка получения состояния' });
+  }
+});
+
+// ============ УЛУЧШИТЬ ЗДАНИЕ ============
+app.post('/api/upgrade', authenticateToken, async (req, res) => {
+  try {
+    const { type } = req.body;
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
+    const city = cityRes.rows[0];
+    const buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND type = $2', [city.id, type]);
+    const building = buildingRes.rows[0];
+    if (!building) return res.status(400).json({ error: 'Здание не найдено' });
+
+    const costs = {
+      townhall: { wood: 100, stone: 80, gold: 50 },
+      sawmill: { wood: 60, stone: 40 },
+      quarry: { wood: 60, stone: 40 },
+      farm: { wood: 50, stone: 30 },
+      goldmine: { wood: 80, stone: 60 },
+      barracks: { wood: 120, stone: 100, gold: 80 },
+      warehouse: { wood: 70, stone: 50 },
+      alchemist: { wood: 100, stone: 80, gold: 60 },
+    };
+    const base = costs[type];
+    const multiplier = building.level === 0 ? 1 : building.level * 0.8;
+    const cost = {};
+    for (const [res, val] of Object.entries(base)) {
+      cost[res] = Math.floor(val * multiplier);
+    }
+
+    for (const [res, val] of Object.entries(cost)) {
+      if (city[res] < val) return res.status(400).json({ error: `Не хватает ${res}` });
+    }
+
+    // Списываем ресурсы
+    for (const [res, val] of Object.entries(cost)) {
+      await pool.query(`UPDATE cities SET ${res} = ${res} - $1 WHERE id = $2`, [val, city.id]);
+    }
+
+    // Улучшаем здание
+    const newLevel = building.level + 1;
+    await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
+
+    // Если ратуша — обновляем лимиты
+    if (type === 'townhall') {
+      await pool.query('UPDATE cities SET level = $1, max_population = $2, storage_limit = $3 WHERE id = $4',
+        [newLevel, 50 + newLevel * 30, 2000 + newLevel * 1000, city.id]);
+    }
+
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `${type} улучшен до уровня ${newLevel}`]);
+
+    res.json({ success: true, newLevel });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка улучшения' });
+  }
+});
+
+// ============ НАНЯТЬ ВОЙСКА ============
+app.post('/api/recruit', authenticateToken, async (req, res) => {
+  try {
+    const { unitType } = req.body;
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
+    const city = cityRes.rows[0];
+    const barracksRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND type = $2', [city.id, 'barracks']);
+    if (!barracksRes.rows[0] || barracksRes.rows[0].level === 0) {
+      return res.status(400).json({ error: 'Нужна Казарма' });
+    }
+
+    const unitCosts = {
+      warrior: { gold: 30, food: 20 },
+      archer: { gold: 40, food: 25 },
+      cavalry: { gold: 60, food: 40 },
+    };
+    const cost = unitCosts[unitType];
+    if (city.gold < cost.gold || city.food < cost.food) {
+      return res.status(400).json({ error: 'Не хватает ресурсов' });
+    }
+    if (city.population < 2) return res.status(400).json({ error: 'Недостаточно населения' });
+
+    await pool.query('UPDATE cities SET gold = gold - $1, food = food - $2, population = population - 2 WHERE id = $3',
+      [cost.gold, cost.food, city.id]);
+    await pool.query('UPDATE armies SET count = count + 1 WHERE city_id = $1 AND unit_type = $2',
+      [city.id, unitType]);
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Нанят ${unitType}`]);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка найма' });
+  }
+});
+
+// ============ АДМИН: ВЫДАТЬ РЕСУРСЫ ============
+app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { playerId, resource, amount } = req.body;
+    const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1', [playerId]);
+    if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Игрок не найден' });
+    await pool.query(`UPDATE cities SET ${resource} = ${resource} + $1 WHERE id = $2`, [amount, cityRes.rows[0].id]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка админ-действия' });
+  }
+});
+
+// ============ АДМИН: ВЫДАТЬ КРИСТАЛЛЫ ============
+app.post('/api/admin/crystals', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { playerId, amount } = req.body;
+    await pool.query('UPDATE players SET crystals = crystals + $1 WHERE id = $2', [amount, playerId]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка админ-действия' });
+  }
+});
+
+// ============ АДМИН: ПОЛУЧИТЬ ВСЕХ ИГРОКОВ ============
+app.get('/api/admin/players', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const playersRes = await pool.query('SELECT id, username, email, role, race, crystals, created_at FROM players ORDER BY id');
+    res.json({ players: playersRes.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка получения игроков' });
+  }
+});
+
+// ============ ПРОИЗВОДСТВО РЕСУРСОВ (каждые 3 секунды) ============
+setInterval(async () => {
+  try {
+    const citiesRes = await pool.query('SELECT * FROM cities');
+    for (const city of citiesRes.rows) {
+      const buildingsRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1', [city.id]);
+      let gold = 0, wood = 0, stone = 0, food = 0, science = 0;
+
+      for (const b of buildingsRes.rows) {
+        if (b.level <= 0) continue;
+        if (b.type === 'sawmill') wood += 8 * b.level;
+        if (b.type === 'quarry') stone += 6 * b.level;
+        if (b.type === 'farm') food += 10 * b.level;
+        if (b.type === 'goldmine') gold += 6 * b.level;
+        if (b.type === 'alchemist') science += 4 * b.level;
+      }
+
+      await pool.query(
+        `UPDATE cities SET 
+          gold = LEAST(gold + $1, storage_limit),
+          wood = LEAST(wood + $2, storage_limit),
+          stone = LEAST(stone + $3, storage_limit),
+          food = LEAST(food + $4, storage_limit),
+          science = LEAST(science + $5, storage_limit),
+          population = LEAST(population + 1, max_population)
+         WHERE id = $6`,
+        [gold, wood, stone, food, science, city.id]
+      );
+    }
+  } catch (err) {
+    console.error('Ошибка производства:', err);
+  }
+}, 3000);
+
+// ============ ЗАПУСК СЕРВЕРА ============
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+wss.on('connection', (ws) => {
+  console.log('WebSocket подключён');
+  ws.on('close', () => console.log('WebSocket отключён'));
+});
+
+initDB().then(() => {
+  server.listen(PORT, () => {
+    console.log(`Сервер запущен на порту ${PORT}`);
+  });
+});
