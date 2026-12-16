@@ -90,7 +90,6 @@ async function initDB() {
       );
     `);
 
-    // Начальная карта 10×10
     for (let x = 0; x < 10; x++) {
       for (let y = 0; y < 10; y++) {
         let type = 'empty';
@@ -143,12 +142,10 @@ app.post('/api/register', async (req, res) => {
 
     const hash = await bcrypt.hash(password, 10);
 
-    // Первый игрок становится админом
     const countRes = await pool.query('SELECT COUNT(*) FROM players');
     const isFirst = parseInt(countRes.rows[0].count) === 0;
     const role = isFirst ? 'admin' : 'player';
 
-    // Раса (по умолчанию null)
     const raceValue = race || null;
 
     const playerRes = await pool.query(
@@ -157,14 +154,12 @@ app.post('/api/register', async (req, res) => {
     );
     const player = playerRes.rows[0];
 
-    // Создаём город
     const cityRes = await pool.query(
       `INSERT INTO cities (player_id, name, x, y) VALUES ($1, $2, $3, $4) RETURNING id, name, level, gold, wood, stone, food, science, population, max_population, storage_limit, x, y`,
       [player.id, `Город ${username}`, 5, 5]
     );
     const city = cityRes.rows[0];
 
-    // Начальные здания (Ратуша 1 уровня, остальные — 0)
     const buildingTypes = ['townhall', 'sawmill', 'quarry', 'farm', 'goldmine', 'barracks', 'warehouse', 'alchemist'];
     for (const type of buildingTypes) {
       await pool.query(
@@ -173,12 +168,10 @@ app.post('/api/register', async (req, res) => {
       );
     }
 
-    // Начальная армия
     for (const unit of ['warrior', 'archer', 'cavalry']) {
       await pool.query('INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, 0)', [city.id, unit]);
     }
 
-    // Лог
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)', [player.id, `Добро пожаловать, ${username}!`]);
 
     const token = jwt.sign({ id: player.id, username: player.username, role: player.role }, JWT_SECRET);
@@ -433,7 +426,6 @@ setInterval(async () => {
         if (b.type === 'alchemist') science += 4 * b.level;
       }
 
-      // Бонусы расы
       const raceBonus = RACE_BONUSES[city.race] || {};
       if (raceBonus.gold) gold *= raceBonus.gold;
       if (raceBonus.wood) wood *= raceBonus.wood;
@@ -441,7 +433,6 @@ setInterval(async () => {
       if (raceBonus.food) food *= raceBonus.food;
       if (raceBonus.population) popGrowth *= raceBonus.population;
 
-      // Бонусы мира
       if (city.bonus_gold) gold *= Number(city.bonus_gold);
       if (city.bonus_wood) wood *= Number(city.bonus_wood);
       if (city.bonus_stone) stone *= Number(city.bonus_stone);
@@ -449,7 +440,6 @@ setInterval(async () => {
       if (city.bonus_science) science *= Number(city.bonus_science);
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
-      // Лимит хранения с учётом бонуса мира
       const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
 
       await pool.query(
@@ -469,10 +459,16 @@ setInterval(async () => {
   }
 }, 3000);
 
-// ============ СПИСОК МИРОВ ============
+// ============ СПИСОК МИРОВ (с бонусами) ============
 app.get('/api/worlds', async (req, res) => {
   try {
-    const worldsRes = await pool.query('SELECT id, name, description, is_active FROM worlds ORDER BY id');
+    const worldsRes = await pool.query(`
+      SELECT id, name, description, is_active,
+             bonus_gold, bonus_wood, bonus_stone, bonus_food, bonus_science,
+             bonus_population, bonus_speed, bonus_attack, bonus_storage,
+             build_speed, recruit_speed, pve_difficulty, loot_bonus
+      FROM worlds ORDER BY id
+    `);
     res.json({ worlds: worldsRes.rows });
   } catch (err) {
     console.error('Ошибка получения миров:', err);
