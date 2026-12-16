@@ -28,6 +28,18 @@ const RACE_BONUSES = {
   orc:       { wood: 1.2, speed: 1.1 },
 };
 
+// ============ ЦЕНЫ ЗДАНИЙ ============
+const BUILDING_COSTS = {
+  townhall:  { wood: 100, stone: 80, gold: 50 },
+  sawmill:   { wood: 60,  stone: 40 },
+  quarry:    { wood: 60,  stone: 40 },
+  farm:      { wood: 50,  stone: 30 },
+  goldmine:  { wood: 80,  stone: 60 },
+  barracks:  { wood: 120, stone: 100, gold: 80 },
+  warehouse: { wood: 70,  stone: 50 },
+  alchemist: { wood: 100, stone: 80, gold: 60 },
+};
+
 // ============ ПРОВЕРКА БАЗЫ ============
 async function initDB() {
   try {
@@ -64,6 +76,8 @@ async function initDB() {
         city_id INTEGER REFERENCES cities(id) ON DELETE CASCADE,
         type VARCHAR(50) NOT NULL,
         level INTEGER DEFAULT 0,
+        grid_x INTEGER DEFAULT NULL,
+        grid_y INTEGER DEFAULT NULL,
         UNIQUE(city_id, type)
       );
       CREATE TABLE IF NOT EXISTS armies (
@@ -160,13 +174,11 @@ app.post('/api/register', async (req, res) => {
     );
     const city = cityRes.rows[0];
 
-    const buildingTypes = ['townhall', 'sawmill', 'quarry', 'farm', 'goldmine', 'barracks', 'warehouse', 'alchemist'];
-    for (const type of buildingTypes) {
-      await pool.query(
-        'INSERT INTO buildings (city_id, type, level) VALUES ($1, $2, $3)',
-        [city.id, type, type === 'townhall' ? 1 : 0]
-      );
-    }
+    // Ратуша в центре площадки (2,2)
+    await pool.query(
+      'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, $3, $4, $5)',
+      [city.id, 'townhall', 1, 2, 2]
+    );
 
     for (const unit of ['warrior', 'archer', 'cavalry']) {
       await pool.query('INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, 0)', [city.id, unit]);
@@ -242,6 +254,64 @@ app.get('/api/state', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ПОСТРОИТЬ ЗДАНИЕ ============
+app.post('/api/build', authenticateToken, async (req, res) => {
+  try {
+    const { type, gridX, gridY } = req.body;
+    if (!type || gridX === undefined || gridY === undefined) {
+      return res.status(400).json({ error: 'Не указаны параметры постройки' });
+    }
+
+    const base = BUILDING_COSTS[type];
+    if (!base) return res.status(400).json({ error: 'Неизвестный тип здания' });
+
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
+    const city = cityRes.rows[0];
+
+    // Проверка: клетка свободна?
+    const occupied = await pool.query(
+      'SELECT id FROM buildings WHERE city_id = $1 AND grid_x = $2 AND grid_y = $3',
+      [city.id, gridX, gridY]
+    );
+    if (occupied.rows.length > 0) {
+      return res.status(400).json({ error: 'Клетка уже занята' });
+    }
+
+    // Проверка: такое здание уже есть?
+    const existingType = await pool.query(
+      'SELECT id FROM buildings WHERE city_id = $1 AND type = $2',
+      [city.id, type]
+    );
+    if (existingType.rows.length > 0) {
+      return res.status(400).json({ error: 'Здание этого типа уже построено' });
+    }
+
+    // Хватает ли ресурсов?
+    for (const [resource, val] of Object.entries(base)) {
+      if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
+    }
+
+    // Списываем ресурсы
+    for (const [resource, val] of Object.entries(base)) {
+      await pool.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
+    }
+
+    // Создаём здание
+    const newBuilding = await pool.query(
+      'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, 1, $3, $4) RETURNING *',
+      [city.id, type, gridX, gridY]
+    );
+
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Построено здание: ${type}`]);
+
+    res.json({ success: true, building: newBuilding.rows[0] });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Ошибка постройки' });
+  }
+});
+
 // ============ УЛУЧШИТЬ ЗДАНИЕ ============
 app.post('/api/upgrade', authenticateToken, async (req, res) => {
   try {
@@ -252,17 +322,7 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     const building = buildingRes.rows[0];
     if (!building) return res.status(400).json({ error: 'Здание не найдено' });
 
-    const costs = {
-      townhall: { wood: 100, stone: 80, gold: 50 },
-      sawmill: { wood: 60, stone: 40 },
-      quarry: { wood: 60, stone: 40 },
-      farm: { wood: 50, stone: 30 },
-      goldmine: { wood: 80, stone: 60 },
-      barracks: { wood: 120, stone: 100, gold: 80 },
-      warehouse: { wood: 70, stone: 50 },
-      alchemist: { wood: 100, stone: 80, gold: 60 },
-    };
-    const base = costs[type];
+    const base = BUILDING_COSTS[type];
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
     for (const [res, val] of Object.entries(base)) {
