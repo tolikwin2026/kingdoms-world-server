@@ -20,6 +20,14 @@ const pool = new Pool({
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
 });
 
+// ============ БОНУСЫ РАС ============
+const RACE_BONUSES = {
+  human:     { gold: 1.2, population: 1.1 },
+  dwarf:     { stone: 1.2, gold: 1.1 },
+  barbarian: { food: 1.2, attack: 1.1 },
+  orc:       { wood: 1.2, speed: 1.1 },
+};
+
 // ============ ПРОВЕРКА БАЗЫ ============
 async function initDB() {
   try {
@@ -30,7 +38,7 @@ async function initDB() {
         email VARCHAR(100) UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(20) DEFAULT 'player',
-        race VARCHAR(20) DEFAULT 'human',
+        race VARCHAR(20),
         crystals INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT NOW()
       );
@@ -140,7 +148,7 @@ app.post('/api/register', async (req, res) => {
     const isFirst = parseInt(countRes.rows[0].count) === 0;
     const role = isFirst ? 'admin' : 'player';
 
-    // Раса (по умолчанию human)
+    // Раса (по умолчанию null)
     const raceValue = race || null;
 
     const playerRes = await pool.query(
@@ -210,7 +218,6 @@ app.post('/api/forgot-password', async (req, res) => {
     if (!email) return res.status(400).json({ error: 'Введите email' });
     const playerRes = await pool.query('SELECT id, username FROM players WHERE email = $1', [email]);
     if (playerRes.rows.length === 0) return res.status(400).json({ error: 'Email не найден' });
-    // TODO: отправить письмо с ссылкой на восстановление
     res.json({ success: true, message: 'Письмо отправлено (заглушка)' });
   } catch (err) {
     console.error(err);
@@ -270,19 +277,16 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
 
     for (const [resource, val] of Object.entries(cost)) {
-  if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
-}
-
-    // Списываем ресурсы
-    for (const [res, val] of Object.entries(cost)) {
-      await pool.query(`UPDATE cities SET ${res} = ${res} - $1 WHERE id = $2`, [val, city.id]);
+      if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
     }
 
-    // Улучшаем здание
+    for (const [resource, val] of Object.entries(cost)) {
+      await pool.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
+    }
+
     const newLevel = building.level + 1;
     await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
 
-    // Если ратуша — обновляем лимиты
     if (type === 'townhall') {
       await pool.query('UPDATE cities SET level = $1, max_population = $2, storage_limit = $3 WHERE id = $4',
         [newLevel, 50 + newLevel * 30, 2000 + newLevel * 1000, city.id]);
@@ -338,9 +342,13 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
     const { playerId, resource, amount } = req.body;
+    const allowed = ['gold', 'wood', 'stone', 'food', 'science'];
+    if (!allowed.includes(resource)) return res.status(400).json({ error: 'Неверный ресурс' });
     const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1', [playerId]);
     if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Игрок не найден' });
     await pool.query(`UPDATE cities SET ${resource} = ${resource} + $1 WHERE id = $2`, [amount, cityRes.rows[0].id]);
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [playerId, `Админ выдал ${amount} ${resource}`]);
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -353,12 +361,15 @@ app.post('/api/admin/crystals', authenticateToken, isAdmin, async (req, res) => 
   try {
     const { playerId, amount } = req.body;
     await pool.query('UPDATE players SET crystals = crystals + $1 WHERE id = $2', [amount, playerId]);
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [playerId, `Админ выдал ${amount} кристаллов`]);
     res.json({ success: true });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Ошибка админ-действия' });
   }
 });
+
 // ============ АДМИН: СБРОСИТЬ РАСУ ============
 app.post('/api/admin/reset-race', authenticateToken, isAdmin, async (req, res) => {
   try {
@@ -400,10 +411,18 @@ app.get('/api/admin/players', authenticateToken, isAdmin, async (req, res) => {
 // ============ ПРОИЗВОДСТВО РЕСУРСОВ (каждые 3 секунды) ============
 setInterval(async () => {
   try {
-    const citiesRes = await pool.query('SELECT * FROM cities');
+    const citiesRes = await pool.query(`
+      SELECT c.*, p.race,
+             w.bonus_gold, w.bonus_wood, w.bonus_stone, w.bonus_food, w.bonus_science,
+             w.bonus_population, w.bonus_storage
+      FROM cities c
+      JOIN players p ON p.id = c.player_id
+      LEFT JOIN worlds w ON w.id = c.world_id
+    `);
     for (const city of citiesRes.rows) {
       const buildingsRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1', [city.id]);
       let gold = 0, wood = 0, stone = 0, food = 0, science = 0;
+      let popGrowth = 1;
 
       for (const b of buildingsRes.rows) {
         if (b.level <= 0) continue;
@@ -414,16 +433,35 @@ setInterval(async () => {
         if (b.type === 'alchemist') science += 4 * b.level;
       }
 
+      // Бонусы расы
+      const raceBonus = RACE_BONUSES[city.race] || {};
+      if (raceBonus.gold) gold *= raceBonus.gold;
+      if (raceBonus.wood) wood *= raceBonus.wood;
+      if (raceBonus.stone) stone *= raceBonus.stone;
+      if (raceBonus.food) food *= raceBonus.food;
+      if (raceBonus.population) popGrowth *= raceBonus.population;
+
+      // Бонусы мира
+      if (city.bonus_gold) gold *= Number(city.bonus_gold);
+      if (city.bonus_wood) wood *= Number(city.bonus_wood);
+      if (city.bonus_stone) stone *= Number(city.bonus_stone);
+      if (city.bonus_food) food *= Number(city.bonus_food);
+      if (city.bonus_science) science *= Number(city.bonus_science);
+      if (city.bonus_population) popGrowth *= Number(city.bonus_population);
+
+      // Лимит хранения с учётом бонуса мира
+      const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
+
       await pool.query(
         `UPDATE cities SET 
-          gold = LEAST(gold + $1, storage_limit),
-          wood = LEAST(wood + $2, storage_limit),
-          stone = LEAST(stone + $3, storage_limit),
-          food = LEAST(food + $4, storage_limit),
-          science = LEAST(science + $5, storage_limit),
-          population = LEAST(population + 1, max_population)
-         WHERE id = $6`,
-        [gold, wood, stone, food, science, city.id]
+          gold = LEAST(gold + $1, $2),
+          wood = LEAST(wood + $3, $2),
+          stone = LEAST(stone + $4, $2),
+          food = LEAST(food + $5, $2),
+          science = LEAST(science + $6, $2),
+          population = LEAST(population + $7, max_population)
+         WHERE id = $8`,
+        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), Math.floor(science), Math.floor(popGrowth), city.id]
       );
     }
   } catch (err) {
