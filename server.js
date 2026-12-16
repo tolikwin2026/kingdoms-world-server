@@ -431,6 +431,17 @@ setInterval(async () => {
   }
 }, 3000);
 
+// ============ СПИСОК МИРОВ ============
+app.get('/api/worlds', async (req, res) => {
+  try {
+    const worldsRes = await pool.query('SELECT id, name, description, is_active FROM worlds ORDER BY id');
+    res.json({ worlds: worldsRes.rows });
+  } catch (err) {
+    console.error('Ошибка получения миров:', err);
+    res.status(500).json({ error: 'Ошибка получения миров' });
+  }
+});
+
 // ============ ВЫБОР РАСЫ ============
 app.post('/api/set-race', authenticateToken, async (req, res) => {
   try {
