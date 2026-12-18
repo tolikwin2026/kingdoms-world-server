@@ -569,7 +569,45 @@ app.post('/api/set-race', authenticateToken, async (req, res) => {
     res.status(500).json({ error: 'Ошибка сохранения расы' });
   }
 });
+// ============ КАРТА ТЕРРИТОРИИ ============
+app.get('/api/territory', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id || req.user.userId;
 
+    const t = await pool.query(
+      `SELECT * FROM territories WHERE player_id = $1`, [userId]
+    );
+    if (!t.rows.length) {
+      return res.json({ success: true, territory: null, cells: [], settlements: [] });
+    }
+
+    const territory = t.rows[0];
+
+    const cells = await pool.query(
+      `SELECT tc.*, b.name AS building_name, b.type AS building_type, b.level AS building_level
+       FROM territory_cells tc
+       LEFT JOIN buildings b ON b.id = tc.building_id
+       WHERE tc.territory_id = $1
+       ORDER BY tc.cell_type, tc.settlement_id NULLS FIRST, tc.cell_number`,
+      [territory.id]
+    );
+
+    const settlements = await pool.query(
+      `SELECT * FROM settlements WHERE territory_id = $1 ORDER BY id`,
+      [territory.id]
+    );
+
+    res.json({
+      success: true,
+      territory,
+      cells: cells.rows,
+      settlements: settlements.rows,
+    });
+  } catch (err) {
+    console.error('Ошибка получения территории:', err);
+    res.status(500).json({ error: 'Ошибка получения территории' });
+  }
+});
 // ============ ЗАПУСК СЕРВЕРА ============
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
