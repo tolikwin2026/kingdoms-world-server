@@ -7,6 +7,7 @@ const { WebSocketServer } = require('ws');
 const http = require('http');
 require('dotenv').config();
 const { assignTerritoryIfNeeded } = require('./territory');
+
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -174,7 +175,6 @@ app.post('/api/register', async (req, res) => {
     );
     const city = cityRes.rows[0];
 
-    // Ратуша в центре площадки (2,2)
     await pool.query(
       'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, $3, $4, $5)',
       [city.id, 'townhall', 1, 2, 2]
@@ -268,7 +268,6 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
     const city = cityRes.rows[0];
 
-    // Проверка: клетка свободна?
     const occupied = await pool.query(
       'SELECT id FROM buildings WHERE city_id = $1 AND grid_x = $2 AND grid_y = $3',
       [city.id, gridX, gridY]
@@ -277,7 +276,6 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Клетка уже занята' });
     }
 
-    // Проверка: такое здание уже есть?
     const existingType = await pool.query(
       'SELECT id FROM buildings WHERE city_id = $1 AND type = $2',
       [city.id, type]
@@ -286,17 +284,14 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Здание этого типа уже построено' });
     }
 
-    // Хватает ли ресурсов?
     for (const [resource, val] of Object.entries(base)) {
       if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
     }
 
-    // Списываем ресурсы
     for (const [resource, val] of Object.entries(base)) {
       await pool.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
     }
 
-    // Создаём здание
     const newBuilding = await pool.query(
       'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, 1, $3, $4) RETURNING *',
       [city.id, type, gridX, gridY]
@@ -559,17 +554,18 @@ app.post('/api/set-race', authenticateToken, async (req, res) => {
     await pool.query(
       'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [userId, `Вы выбрали расу: ${race}`]
-    );    const { territory, created } = await assignTerritoryIfNeeded(pool, userId, race);
+    );
+
+    const { territory, created } = await assignTerritoryIfNeeded(pool, userId, race);
 
     res.json({ success: true, player: result.rows[0], territory, created });
-
-    
   } catch (err) {
     console.error('Ошибка выбора расы:', err);
     res.status(500).json({ error: 'Ошибка сохранения расы' });
   }
 });
-// ============ КАРТА ТЕРРИТОРИИ ============
+
+// ============ КАРТА ТЕРРИТОРИИ (исправлено: убрано b.name) ============
 app.get('/api/territory', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id || req.user.userId;
@@ -584,7 +580,7 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
     const territory = t.rows[0];
 
     const cells = await pool.query(
-      `SELECT tc.*, b.name AS building_name, b.type AS building_type, b.level AS building_level
+      `SELECT tc.*, b.type AS building_type, b.level AS building_level
        FROM territory_cells tc
        LEFT JOIN buildings b ON b.id = tc.building_id
        WHERE tc.territory_id = $1
@@ -608,6 +604,7 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
     res.status(500).json({ error: 'Ошибка получения территории' });
   }
 });
+
 // ============ ЗАПУСК СЕРВЕРА ============
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
