@@ -6,7 +6,7 @@ const cors = require('cors');
 const { WebSocketServer } = require('ws');
 const http = require('http');
 require('dotenv').config();
-
+const { assignTerritoryIfNeeded } = require('./territory');
 const app = express();
 app.use(cors());
 app.use(express.json());
