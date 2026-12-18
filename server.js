@@ -119,7 +119,8 @@ async function initDB() {
         );
       }
     }
-       await pool.query(`
+
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS territories (
         id SERIAL PRIMARY KEY,
         player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -335,6 +336,20 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, 1, $3, $4) RETURNING *',
       [city.id, type, gridX, gridY]
     );
+
+    // === НОВОЕ: привязать здание к ячейке территории ===
+    try {
+      await pool.query(
+        `UPDATE territory_cells
+         SET building_id = $1
+         WHERE local_x = $2 AND local_y = $3
+           AND territory_id = (SELECT id FROM territories WHERE player_id = $4)`,
+        [newBuilding.rows[0].id, gridX, gridY, req.user.id]
+      );
+    } catch (e) {
+      console.warn('Не удалось привязать здание к ячейке:', e.message);
+    }
+    // === КОНЕЦ НОВОГО ===
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `Построено здание: ${type}`]);
@@ -604,7 +619,7 @@ app.post('/api/set-race', authenticateToken, async (req, res) => {
   }
 });
 
-// ============ КАРТА ТЕРРИТОРИИ (исправлено: убрано b.name) ============
+// ============ КАРТА ТЕРРИТОРИИ ============
 app.get('/api/territory', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id || req.user.userId;
