@@ -78,8 +78,7 @@ async function initDB() {
         type VARCHAR(50) NOT NULL,
         level INTEGER DEFAULT 0,
         grid_x INTEGER DEFAULT NULL,
-        grid_y INTEGER DEFAULT NULL,
-        UNIQUE(city_id, type)
+        grid_y INTEGER DEFAULT NULL
       );
       CREATE TABLE IF NOT EXISTS armies (
         id SERIAL PRIMARY KEY,
@@ -308,20 +307,19 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
     const city = cityRes.rows[0];
 
-    const occupied = await pool.query(
-      'SELECT id FROM buildings WHERE city_id = $1 AND grid_x = $2 AND grid_y = $3',
-      [city.id, gridX, gridY]
+    // Ищем ячейку территории по координатам (город или поселение)
+    const cellRes = await pool.query(
+      `SELECT tc.id, tc.building_id
+       FROM territory_cells tc
+       JOIN territories t ON t.id = tc.territory_id
+       WHERE t.player_id = $1
+         AND tc.local_x = $2 AND tc.local_y = $3
+       LIMIT 1`,
+      [req.user.id, gridX, gridY]
     );
-    if (occupied.rows.length > 0) {
-      return res.status(400).json({ error: 'Клетка уже занята' });
-    }
 
-    const existingType = await pool.query(
-      'SELECT id FROM buildings WHERE city_id = $1 AND type = $2',
-      [city.id, type]
-    );
-    if (existingType.rows.length > 0) {
-      return res.status(400).json({ error: 'Здание этого типа уже построено' });
+    if (cellRes.rows.length > 0 && cellRes.rows[0].building_id) {
+      return res.status(400).json({ error: 'Клетка уже занята' });
     }
 
     for (const [resource, val] of Object.entries(base)) {
@@ -337,26 +335,11 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       [city.id, type, gridX, gridY]
     );
 
-    // === Привязать здание к ячейке (город или поселение) ===
-    try {
-      const cellsRes = await pool.query(
-        `SELECT tc.id FROM territory_cells tc
-         JOIN territories t ON t.id = tc.territory_id
-         WHERE t.player_id = $1
-           AND tc.local_x = $2 AND tc.local_y = $3
-         LIMIT 1`,
-        [req.user.id, gridX, gridY]
+    if (cellRes.rows.length > 0) {
+      await pool.query(
+        `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
+        [newBuilding.rows[0].id, cellRes.rows[0].id]
       );
-      if (cellsRes.rows.length > 0) {
-        await pool.query(
-          `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
-          [newBuilding.rows[0].id, cellsRes.rows[0].id]
-        );
-      } else {
-        console.warn('Ячейка не найдена для координат', gridX, gridY);
-      }
-    } catch (e) {
-      console.warn('Не удалось привязать здание к ячейке:', e.message);
     }
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
