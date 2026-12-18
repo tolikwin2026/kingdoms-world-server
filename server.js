@@ -119,6 +119,45 @@ async function initDB() {
         );
       }
     }
+       await pool.query(`
+      CREATE TABLE IF NOT EXISTS territories (
+        id SERIAL PRIMARY KEY,
+        player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+        world_id INTEGER NOT NULL,
+        race TEXT NOT NULL,
+        origin_x INTEGER NOT NULL,
+        origin_y INTEGER NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE(player_id),
+        UNIQUE(world_id, origin_x, origin_y)
+      );
+      CREATE TABLE IF NOT EXISTS settlements (
+        id SERIAL PRIMARY KEY,
+        territory_id INTEGER NOT NULL REFERENCES territories(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        food INTEGER DEFAULT 0,
+        steel INTEGER DEFAULT 0,
+        stone INTEGER DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS territory_cells (
+        id SERIAL PRIMARY KEY,
+        territory_id INTEGER NOT NULL REFERENCES territories(id) ON DELETE CASCADE,
+        settlement_id INTEGER REFERENCES settlements(id) ON DELETE CASCADE,
+        cell_type TEXT NOT NULL,
+        cell_number INTEGER NOT NULL,
+        local_x INTEGER NOT NULL,
+        local_y INTEGER NOT NULL,
+        building_id INTEGER REFERENCES buildings(id) ON DELETE SET NULL,
+        UNIQUE(territory_id, cell_type, settlement_id, cell_number)
+      );
+      ALTER TABLE cities ADD COLUMN IF NOT EXISTS steel INTEGER DEFAULT 0;
+      ALTER TABLE cities ADD COLUMN IF NOT EXISTS stone INTEGER DEFAULT 0;
+      ALTER TABLE cities ADD COLUMN IF NOT EXISTS food  INTEGER DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS idx_territories_origin
+        ON territories(world_id, origin_x, origin_y);
+    `);
     console.log('База данных инициализирована');
   } catch (err) {
     console.error('Ошибка инициализации БД:', err);
