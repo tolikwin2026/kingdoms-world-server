@@ -337,19 +337,27 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       [city.id, type, gridX, gridY]
     );
 
-    // === НОВОЕ: привязать здание к ячейке территории ===
+    // === Привязать здание к ячейке (город или поселение) ===
     try {
-      await pool.query(
-        `UPDATE territory_cells
-         SET building_id = $1
-         WHERE local_x = $2 AND local_y = $3
-           AND territory_id = (SELECT id FROM territories WHERE player_id = $4)`,
-        [newBuilding.rows[0].id, gridX, gridY, req.user.id]
+      const cellsRes = await pool.query(
+        `SELECT tc.id FROM territory_cells tc
+         JOIN territories t ON t.id = tc.territory_id
+         WHERE t.player_id = $1
+           AND tc.local_x = $2 AND tc.local_y = $3
+         LIMIT 1`,
+        [req.user.id, gridX, gridY]
       );
+      if (cellsRes.rows.length > 0) {
+        await pool.query(
+          `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
+          [newBuilding.rows[0].id, cellsRes.rows[0].id]
+        );
+      } else {
+        console.warn('Ячейка не найдена для координат', gridX, gridY);
+      }
     } catch (e) {
       console.warn('Не удалось привязать здание к ячейке:', e.message);
     }
-    // === КОНЕЦ НОВОГО ===
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `Построено здание: ${type}`]);
