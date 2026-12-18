@@ -1,3 +1,6 @@
+// server/territory.js
+// Выдача территории игроку при выборе расы.
+// Идемпотентно: повторный вызов возвращает уже существующую землю.
 
 const RACE_TEMPLATES = {
   barbarian: { name: 'Варвары', biome: 'snow',     food: 500, steel: 200, stone: 300 },
@@ -20,7 +23,7 @@ function buildCityCells(ox, oy) {
   for (let r = 1; r <= 3; r++) {
     for (let q = -r; q <= r; q++) {
       for (let s = -r; s <= r; s++) {
-        if (Math.abs(q + s) !== r) continue;
+        if (Math.max(Math.abs(q), Math.abs(s), Math.abs(q + s)) !== r) continue;
         cells.push({ cell_number: n++, local_x: ox + q, local_y: oy + s });
       }
     }
@@ -61,15 +64,16 @@ async function assignTerritoryIfNeeded(pool, playerId, race) {
   try {
     await client.query('BEGIN');
 
+    // Ищем свободный origin: шаг 100, диапазон -2000..2000
     let origin = null;
-    for (let attempt = 0; attempt < 60 && !origin; attempt++) {
-      const candX = (Math.floor(Math.random() * 40) - 20) * 40;
-      const candY = (Math.floor(Math.random() * 40) - 20) * 40;
+    for (let attempt = 0; attempt < 100 && !origin; attempt++) {
+      const candX = (Math.floor(Math.random() * 40) - 20) * 100;
+      const candY = (Math.floor(Math.random() * 40) - 20) * 100;
       const clash = await client.query(
         `SELECT 1 FROM territories
          WHERE world_id = $1
-           AND ABS(origin_x - $2) < 40
-           AND ABS(origin_y - $3) < 40
+           AND ABS(origin_x - $2) < 100
+           AND ABS(origin_y - $3) < 100
          LIMIT 1`,
         [worldId, candX, candY]
       );
