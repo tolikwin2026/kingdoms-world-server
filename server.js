@@ -559,9 +559,11 @@ app.post('/api/set-race', authenticateToken, async (req, res) => {
     await pool.query(
       'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [userId, `Вы выбрали расу: ${race}`]
-    );
+    );    const { territory, created } = await assignTerritoryIfNeeded(pool, userId, race);
 
-    res.json({ success: true, player: result.rows[0] });
+    res.json({ success: true, player: result.rows[0], territory, created });
+
+    
   } catch (err) {
     console.error('Ошибка выбора расы:', err);
     res.status(500).json({ error: 'Ошибка сохранения расы' });
