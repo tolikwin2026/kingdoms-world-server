@@ -81,11 +81,20 @@ async function assignTerritoryIfNeeded(pool, playerId, race) {
     }
     if (!origin) throw new Error('Не удалось найти свободный участок');
 
-    const terr = await client.query(
-      `INSERT INTO territories (player_id, world_id, race, origin_x, origin_y)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [playerId, worldId, race, origin.x, origin.y]
-    );
+    // land_type по расе
+const LAND_BY_RACE = {
+  human: 'grass',
+  barbarian: 'snow',
+  dwarf: 'mountain',
+  orc: 'swamp',
+};
+const landType = LAND_BY_RACE[race] || 'grass';
+
+const terr = await client.query(
+  `INSERT INTO territories (player_id, world_id, race, origin_x, origin_y, land_type)
+   VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+  [playerId, worldId, race, origin.x, origin.y, landType]
+);
     const territoryId = terr.rows[0].id;
 
     const cityCells = buildCityCells(origin.x, origin.y);
