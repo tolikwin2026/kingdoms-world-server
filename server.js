@@ -40,6 +40,9 @@ const BUILDING_COSTS = {
   warehouse: { wood: 70,  stone: 50 },
   alchemist: { wood: 100, stone: 80, gold: 60 },
   steelmine: { wood: 100, stone: 90, gold: 60 },
+  market:    { wood: 120, stone: 80, gold: 100 },
+  tower:     { wood: 80,  stone: 120, gold: 60 },
+  spy:       { wood: 90,  stone: 60, gold: 120 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
@@ -388,7 +391,6 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
 
     // === Склад: лимит хранения всех ресурсов ===
     if (type === 'warehouse') {
-      // 1 ур = 4000, 2 ур = 5000, 3 ур = 6000 ... (база 2000)
       const newStorage = Math.floor(2000 * (1 + 1 + 0.5 * (newLevel - 1)));
       await pool.query('UPDATE cities SET storage_limit = $1 WHERE id = $2', [newStorage, city.id]);
     }
@@ -527,8 +529,6 @@ setInterval(async () => {
 
       for (const b of buildingsRes.rows) {
         if (b.level <= 0) continue;
-        // Добыча за час: (база + прирост за уровень * (уровень - 1)) * уровень? 
-        // Сделаем просто: база на 1 уровне, +прирост за каждый следующий уровень.
         if (b.type === 'sawmill')   wood   += 30 * b.level;
         if (b.type === 'quarry')    stone  += 30 * b.level;
         if (b.type === 'farm')      food   += 15 * b.level;
