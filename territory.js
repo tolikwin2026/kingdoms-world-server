@@ -20,9 +20,9 @@ function buildCityCells(ox, oy) {
   const cells = [];
   let n = 1;
   cells.push({ cell_number: n++, local_x: ox, local_y: oy });
-  for (let r = 1; r <= 3; r++) {
-    for (let q = -r; q <= r; q++) {
-      for (let s = -r; s <= r; s++) {
+  for (let r = 1; r <= 4 && cells.length < 51; r++) {
+    for (let q = -r; q <= r && cells.length < 51; q++) {
+      for (let s = -r; s <= r && cells.length < 51; s++) {
         if (Math.max(Math.abs(q), Math.abs(s), Math.abs(q + s)) !== r) continue;
         cells.push({ cell_number: n++, local_x: ox + q, local_y: oy + s });
       }
@@ -82,19 +82,19 @@ async function assignTerritoryIfNeeded(pool, playerId, race) {
     if (!origin) throw new Error('Не удалось найти свободный участок');
 
     // land_type по расе
-const LAND_BY_RACE = {
-  human: 'grass',
-  barbarian: 'snow',
-  dwarf: 'mountain',
-  orc: 'swamp',
-};
-const landType = LAND_BY_RACE[race] || 'grass';
+    const LAND_BY_RACE = {
+      human: 'grass',
+      barbarian: 'snow',
+      dwarf: 'mountain',
+      orc: 'swamp',
+    };
+    const landType = LAND_BY_RACE[race] || 'grass';
 
-const terr = await client.query(
-  `INSERT INTO territories (player_id, world_id, race, origin_x, origin_y, land_type)
-   VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-  [playerId, worldId, race, origin.x, origin.y, landType]
-);
+    const terr = await client.query(
+      `INSERT INTO territories (player_id, world_id, race, origin_x, origin_y, land_type)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      [playerId, worldId, race, origin.x, origin.y, landType]
+    );
     const territoryId = terr.rows[0].id;
 
     const cityCells = buildCityCells(origin.x, origin.y);
