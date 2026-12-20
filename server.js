@@ -23,10 +23,10 @@ const pool = new Pool({
 
 // ============ БОНУСЫ РАС ============
 const RACE_BONUSES = {
-  human:     { gold: 1.2, population: 1.1 },
-  dwarf:     { stone: 1.2, gold: 1.1 },
-  barbarian: { food: 1.2, attack: 1.1 },
-  orc:       { wood: 1.2, speed: 1.1 },
+  human:     { gold: 1.2 },
+  dwarf:     { wood: 1.2 },
+  barbarian: { stone: 1.2 },
+  orc:       { steel: 1.2 },
 };
 
 // ============ ЦЕНЫ ЗДАНИЙ ============
@@ -39,6 +39,7 @@ const BUILDING_COSTS = {
   barracks:  { wood: 120, stone: 100, gold: 80 },
   warehouse: { wood: 70,  stone: 50 },
   alchemist: { wood: 100, stone: 80, gold: 60 },
+  steelmine: { wood: 100, stone: 90, gold: 60 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
@@ -385,6 +386,13 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
         [newLevel, 50 + newLevel * 30, 2000 + newLevel * 1000, city.id]);
     }
 
+    // === Склад: лимит хранения всех ресурсов ===
+    if (type === 'warehouse') {
+      // 1 ур = 4000, 2 ур = 5000, 3 ур = 6000 ... (база 2000)
+      const newStorage = Math.floor(2000 * (1 + 1 + 0.5 * (newLevel - 1)));
+      await pool.query('UPDATE cities SET storage_limit = $1 WHERE id = $2', [newStorage, city.id]);
+    }
+
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `${type} улучшен до уровня ${newLevel}`]);
 
@@ -435,7 +443,7 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
     const { playerId, resource, amount } = req.body;
-    const allowed = ['gold', 'wood', 'stone', 'food', 'science'];
+    const allowed = ['gold', 'wood', 'stone', 'food', 'science', 'steel'];
     if (!allowed.includes(resource)) return res.status(400).json({ error: 'Неверный ресурс' });
     const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1', [playerId]);
     if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Игрок не найден' });
@@ -501,7 +509,7 @@ app.get('/api/admin/players', authenticateToken, isAdmin, async (req, res) => {
   }
 });
 
-// ============ ПРОИЗВОДСТВО РЕСУРСОВ (каждые 3 секунды) ============
+// ============ ПРОИЗВОДСТВО РЕСУРСОВ (РАЗ В ЧАС) ============
 setInterval(async () => {
   try {
     const citiesRes = await pool.query(`
@@ -514,29 +522,32 @@ setInterval(async () => {
     `);
     for (const city of citiesRes.rows) {
       const buildingsRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1', [city.id]);
-      let gold = 0, wood = 0, stone = 0, food = 0, science = 0;
+      let gold = 0, wood = 0, stone = 0, food = 0, science = 0, steel = 0;
       let popGrowth = 1;
 
       for (const b of buildingsRes.rows) {
         if (b.level <= 0) continue;
-        if (b.type === 'sawmill') wood += 8 * b.level;
-        if (b.type === 'quarry') stone += 6 * b.level;
-        if (b.type === 'farm') food += 10 * b.level;
-        if (b.type === 'goldmine') gold += 6 * b.level;
-        if (b.type === 'alchemist') science += 4 * b.level;
+        // Добыча за час: (база + прирост за уровень * (уровень - 1)) * уровень? 
+        // Сделаем просто: база на 1 уровне, +прирост за каждый следующий уровень.
+        if (b.type === 'sawmill')   wood   += 30 * b.level;
+        if (b.type === 'quarry')    stone  += 30 * b.level;
+        if (b.type === 'farm')      food   += 15 * b.level;
+        if (b.type === 'goldmine')  gold   += 50 * b.level;
+        if (b.type === 'steelmine') steel  += 5  * b.level;
+        if (b.type === 'alchemist') science += 5 + 15 * (b.level - 1);
       }
 
       const raceBonus = RACE_BONUSES[city.race] || {};
-      if (raceBonus.gold) gold *= raceBonus.gold;
-      if (raceBonus.wood) wood *= raceBonus.wood;
+      if (raceBonus.gold)  gold  *= raceBonus.gold;
+      if (raceBonus.wood)  wood  *= raceBonus.wood;
       if (raceBonus.stone) stone *= raceBonus.stone;
-      if (raceBonus.food) food *= raceBonus.food;
-      if (raceBonus.population) popGrowth *= raceBonus.population;
+      if (raceBonus.food)  food  *= raceBonus.food;
+      if (raceBonus.steel) steel *= raceBonus.steel;
 
-      if (city.bonus_gold) gold *= Number(city.bonus_gold);
-      if (city.bonus_wood) wood *= Number(city.bonus_wood);
+      if (city.bonus_gold)  gold  *= Number(city.bonus_gold);
+      if (city.bonus_wood)  wood  *= Number(city.bonus_wood);
       if (city.bonus_stone) stone *= Number(city.bonus_stone);
-      if (city.bonus_food) food *= Number(city.bonus_food);
+      if (city.bonus_food)  food  *= Number(city.bonus_food);
       if (city.bonus_science) science *= Number(city.bonus_science);
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
@@ -549,15 +560,16 @@ setInterval(async () => {
           stone = LEAST(stone + $4, $2),
           food = LEAST(food + $5, $2),
           science = LEAST(science + $6, $2),
-          population = LEAST(population + $7, max_population)
-         WHERE id = $8`,
-        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), Math.floor(science), Math.floor(popGrowth), city.id]
+          steel = LEAST(steel + $7, $2),
+          population = LEAST(population + $8, max_population)
+         WHERE id = $9`,
+        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), Math.floor(science), Math.floor(steel), Math.floor(popGrowth), city.id]
       );
     }
   } catch (err) {
     console.error('Ошибка производства:', err);
   }
-}, 3000);
+}, 3600000);
 
 // ============ СПИСОК МИРОВ (с бонусами) ============
 app.get('/api/worlds', async (req, res) => {
