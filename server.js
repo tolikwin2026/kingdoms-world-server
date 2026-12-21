@@ -405,6 +405,51 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ СНЕСТИ ЗДАНИЕ ============
+app.post('/api/demolish', authenticateToken, async (req, res) => {
+  try {
+    const { type } = req.body;
+    if (!type) return res.status(400).json({ error: 'Не указан тип здания' });
+
+    if (type === 'townhall') {
+      return res.status(400).json({ error: 'Ратушу снести нельзя' });
+    }
+
+    const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
+    if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Город не найден' });
+    const city = cityRes.rows[0];
+
+    const buildingRes = await pool.query(
+      'SELECT * FROM buildings WHERE city_id = $1 AND type = $2',
+      [city.id, type]
+    );
+    if (buildingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Здание не найдено' });
+    }
+
+    const building = buildingRes.rows[0];
+
+    // Освобождаем клетку территории
+    await pool.query(
+      'UPDATE territory_cells SET building_id = NULL WHERE building_id = $1',
+      [building.id]
+    );
+
+    // Удаляем здание
+    await pool.query('DELETE FROM buildings WHERE id = $1', [building.id]);
+
+    await pool.query(
+      'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Снесено здание: ${type}`]
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Ошибка сноса:', err);
+    res.status(500).json({ error: 'Ошибка сноса здания' });
+  }
+});
+
 // ============ НАНЯТЬ ВОЙСКА ============
 app.post('/api/recruit', authenticateToken, async (req, res) => {
   try {
