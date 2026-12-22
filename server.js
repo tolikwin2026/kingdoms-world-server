@@ -70,8 +70,8 @@ async function initDB() {
         food INTEGER DEFAULT 300,
         science INTEGER DEFAULT 0,
         population INTEGER DEFAULT 10,
-        max_population INTEGER DEFAULT 50,
-        storage_limit INTEGER DEFAULT 2000,
+        max_population INTEGER DEFAULT 300,
+        storage_limit INTEGER DEFAULT 10000,
         x INTEGER DEFAULT 5,
         y INTEGER DEFAULT 5,
         created_at TIMESTAMP DEFAULT NOW()
@@ -159,6 +159,13 @@ async function initDB() {
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS steel INTEGER DEFAULT 0;
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS stone INTEGER DEFAULT 0;
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS food  INTEGER DEFAULT 0;
+
+      -- === НОВЫЕ ЛИМИТЫ СКЛАДА (10 000 / население 300) ===
+      ALTER TABLE cities ALTER COLUMN storage_limit SET DEFAULT 10000;
+      ALTER TABLE cities ALTER COLUMN max_population SET DEFAULT 300;
+      UPDATE cities SET storage_limit = GREATEST(storage_limit, 10000 + (level - 1) * 2000);
+      UPDATE cities SET max_population = GREATEST(max_population, 300 + (level - 1) * 100);
+
       CREATE INDEX IF NOT EXISTS idx_territories_origin
         ON territories(world_id, origin_x, origin_y);
     `);
@@ -385,14 +392,18 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
 
     if (type === 'townhall') {
-      await pool.query('UPDATE cities SET level = $1, max_population = $2, storage_limit = $3 WHERE id = $4',
-        [newLevel, 50 + newLevel * 30, 2000 + newLevel * 1000, city.id]);
+      const newMaxPop = 300 + (newLevel - 1) * 100;
+      const newStorage = 10000 + (newLevel - 1) * 2000;
+      await pool.query(
+        'UPDATE cities SET level = $1, max_population = GREATEST(max_population, $2), storage_limit = GREATEST(storage_limit, $3) WHERE id = $4',
+        [newLevel, newMaxPop, newStorage, city.id]
+      );
     }
 
     // === Склад: лимит хранения всех ресурсов ===
     if (type === 'warehouse') {
-      const newStorage = Math.floor(2000 * (1 + 1 + 0.5 * (newLevel - 1)));
-      await pool.query('UPDATE cities SET storage_limit = $1 WHERE id = $2', [newStorage, city.id]);
+      const newStorage = Math.floor(10000 * (2 + 0.5 * (newLevel - 1)));
+      await pool.query('UPDATE cities SET storage_limit = GREATEST(storage_limit, $1) WHERE id = $2', [newStorage, city.id]);
     }
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
@@ -596,19 +607,22 @@ setInterval(async () => {
       if (city.bonus_science) science *= Number(city.bonus_science);
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
+      // === НОВЫЕ ЛИМИТЫ: основные 10000, еда/сталь 30% ===
       const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
+      const foodLimit = Math.floor(storageLimit * 0.3);
+      const steelLimit = Math.floor(storageLimit * 0.3);
 
       await pool.query(
         `UPDATE cities SET 
           gold = LEAST(gold + $1, $2),
           wood = LEAST(wood + $3, $2),
           stone = LEAST(stone + $4, $2),
-          food = LEAST(food + $5, $2),
-          science = LEAST(science + $6, $2),
-          steel = LEAST(steel + $7, $2),
-          population = LEAST(population + $8, max_population)
-         WHERE id = $9`,
-        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), Math.floor(science), Math.floor(steel), Math.floor(popGrowth), city.id]
+          food = LEAST(food + $5, $6),
+          science = LEAST(science + $7, $2),
+          steel = LEAST(steel + $8, $9),
+          population = LEAST(population + $10, max_population)
+         WHERE id = $11`,
+        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
       );
     }
   } catch (err) {
