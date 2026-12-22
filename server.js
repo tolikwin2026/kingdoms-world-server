@@ -52,11 +52,12 @@ const BUILDING_COSTS = {
   tavern:    { wood: 100, stone: 80,  gold: 60 },
   dungeon:   { wood: 90,  stone: 150, gold: 50 },
 
-  servants:         { wood: 150, stone: 120, gold: 100 },
-  sword_academy:    { wood: 180, stone: 150, gold: 150 },
-  cavalry_barracks: { wood: 200, stone: 180, gold: 160 },
-  sky_academy:      { wood: 220, stone: 200, gold: 200 },
-  monastery:        { wood: 160, stone: 200, gold: 120 },
+  servants:             { wood: 150, stone: 120, gold: 100 },
+  sword_academy:        { wood: 180, stone: 150, gold: 150 },
+  cavalry_barracks:     { wood: 200, stone: 180, gold: 160 },
+  sky_academy:          { wood: 220, stone: 200, gold: 200 },
+  monastery:            { wood: 160, stone: 200, gold: 120 },
+  construction_academy: { wood: 180, stone: 160, gold: 130 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
