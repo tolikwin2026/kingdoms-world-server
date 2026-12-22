@@ -58,6 +58,10 @@ const BUILDING_COSTS = {
   sky_academy:          { wood: 220, stone: 200, gold: 200 },
   monastery:            { wood: 160, stone: 200, gold: 120 },
   construction_academy: { wood: 180, stone: 160, gold: 130 },
+  merchant_school:      { wood: 150, stone: 120, gold: 100 },
+  scout_house:          { wood: 160, stone: 130, gold: 120 },
+  watch_yard:           { wood: 140, stone: 140, gold: 110 },
+  discovery_academy:    { wood: 200, stone: 180, gold: 170 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
