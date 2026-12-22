@@ -43,6 +43,13 @@ const BUILDING_COSTS = {
   market:    { wood: 120, stone: 80, gold: 100 },
   tower:     { wood: 80,  stone: 120, gold: 60 },
   spy:       { wood: 90,  stone: 60, gold: 120 },
+  house:     { wood: 100, stone: 60,  gold: 40 },
+  diplomacy: { wood: 120, stone: 100, gold: 100 },
+  temple:    { wood: 150, stone: 150, gold: 100 },
+  clan:      { wood: 140, stone: 120, gold: 120 },
+  vault:     { wood: 120, stone: 140, gold: 80 },
+  tavern:    { wood: 100, stone: 80,  gold: 60 },
+  dungeon:   { wood: 90,  stone: 150, gold: 50 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
