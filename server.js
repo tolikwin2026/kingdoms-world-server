@@ -624,6 +624,25 @@ app.post('/api/admin/clear-buildings', authenticateToken, isAdmin, async (req, r
   }
 });
 
+// ============ АДМИН: УДАЛИТЬ МУСОРНЫЕ ЗДАНИЯ (не привязанные к клеткам) ============
+app.post('/api/admin/cleanup-orphan-buildings', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    // Удаляем здания, которые не привязаны ни к одной territory_cell
+    const result = await pool.query(
+      `DELETE FROM buildings
+       WHERE id NOT IN (
+         SELECT building_id FROM territory_cells WHERE building_id IS NOT NULL
+       )
+       AND type != 'townhall'
+       RETURNING id`
+    );
+    res.json({ success: true, deleted: result.rows.length });
+  } catch (err) {
+    console.error('Ошибка очистки мусорных зданий:', err);
+    res.status(500).json({ error: 'Ошибка очистки' });
+  }
+});
+
 // ============ ПРОИЗВОДСТВО РЕСУРСОВ (РАЗ В ЧАС) ============
 setInterval(async () => {
   try {
