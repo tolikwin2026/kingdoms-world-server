@@ -326,8 +326,9 @@ app.get('/api/state', authenticateToken, async (req, res) => {
 // ============ ПОСТРОИТЬ ЗДАНИЕ ============
 app.post('/api/build', authenticateToken, async (req, res) => {
   try {
-    const { type, gridX, gridY } = req.body;
-    if (!type || gridX === undefined || gridY === undefined) {
+    const { type, cellId, gridX, gridY } = req.body;
+    if (!type) return res.status(400).json({ error: 'Не указан тип здания' });
+    if (!cellId && (gridX === undefined || gridY === undefined)) {
       return res.status(400).json({ error: 'Не указаны параметры постройки' });
     }
 
@@ -337,20 +338,31 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
     const city = cityRes.rows[0];
 
-    // Ищем ячейку территории по координатам (город или поселение)
-    const cellRes = await pool.query(
-      `SELECT tc.id, tc.building_id
-       FROM territory_cells tc
-       JOIN territories t ON t.id = tc.territory_id
-       WHERE t.player_id = $1
-         AND tc.local_x = $2 AND tc.local_y = $3
-       LIMIT 1`,
-      [req.user.id, gridX, gridY]
-    );
-
-    if (cellRes.rows.length > 0 && cellRes.rows[0].building_id) {
-      return res.status(400).json({ error: 'Клетка уже занята' });
+    let cellRes;
+    if (cellId) {
+      cellRes = await pool.query(
+        `SELECT tc.id, tc.building_id
+         FROM territory_cells tc
+         JOIN territories t ON t.id = tc.territory_id
+         WHERE t.player_id = $1 AND tc.id = $2
+         LIMIT 1`,
+        [req.user.id, cellId]
+      );
+    } else {
+      cellRes = await pool.query(
+        `SELECT tc.id, tc.building_id
+         FROM territory_cells tc
+         JOIN territories t ON t.id = tc.territory_id
+         WHERE t.player_id = $1
+           AND tc.local_x = $2 AND tc.local_y = $3
+         ORDER BY tc.cell_type DESC
+         LIMIT 1`,
+        [req.user.id, gridX, gridY]
+      );
     }
+
+    if (cellRes.rows.length === 0) return res.status(404).json({ error: 'Клетка не найдена' });
+    if (cellRes.rows[0].building_id) return res.status(400).json({ error: 'Клетка уже занята' });
 
     for (const [resource, val] of Object.entries(base)) {
       if (city[resource] < val) return res.status(400).json({ error: `Не хватает ${resource}` });
@@ -362,15 +374,13 @@ app.post('/api/build', authenticateToken, async (req, res) => {
 
     const newBuilding = await pool.query(
       'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, 1, $3, $4) RETURNING *',
-      [city.id, type, gridX, gridY]
+      [city.id, type, gridX ?? null, gridY ?? null]
     );
 
-    if (cellRes.rows.length > 0) {
-      await pool.query(
-        `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
-        [newBuilding.rows[0].id, cellRes.rows[0].id]
-      );
-    }
+    await pool.query(
+      `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
+      [newBuilding.rows[0].id, cellRes.rows[0].id]
+    );
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `Построено здание: ${type}`]);
@@ -385,14 +395,25 @@ app.post('/api/build', authenticateToken, async (req, res) => {
 // ============ УЛУЧШИТЬ ЗДАНИЕ ============
 app.post('/api/upgrade', authenticateToken, async (req, res) => {
   try {
-    const { type } = req.body;
+    const { type, buildingId } = req.body;
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
     const city = cityRes.rows[0];
-    const buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND type = $2', [city.id, type]);
+
+    let buildingRes;
+    if (buildingId) {
+      buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND id = $2', [city.id, buildingId]);
+    } else if (type) {
+      buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND type = $2 ORDER BY id LIMIT 1', [city.id, type]);
+    } else {
+      return res.status(400).json({ error: 'Не указан тип или id здания' });
+    }
     const building = buildingRes.rows[0];
     if (!building) return res.status(400).json({ error: 'Здание не найдено' });
 
-    const base = BUILDING_COSTS[type];
+    const bType = building.type;
+    const base = BUILDING_COSTS[bType];
+    if (!base) return res.status(400).json({ error: 'Неизвестный тип здания' });
+
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
     for (const [res, val] of Object.entries(base)) {
@@ -410,7 +431,7 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     const newLevel = building.level + 1;
     await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
 
-    if (type === 'townhall') {
+    if (bType === 'townhall') {
       const newMaxPop = 300 + (newLevel - 1) * 100;
       const newStorage = 10000 + (newLevel - 1) * 2000;
       await pool.query(
@@ -419,14 +440,13 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       );
     }
 
-    // === Склад: лимит хранения всех ресурсов ===
-    if (type === 'warehouse') {
+    if (bType === 'warehouse') {
       const newStorage = Math.floor(10000 * (2 + 0.5 * (newLevel - 1)));
       await pool.query('UPDATE cities SET storage_limit = GREATEST(storage_limit, $1) WHERE id = $2', [newStorage, city.id]);
     }
 
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
-      [req.user.id, `${type} улучшен до уровня ${newLevel}`]);
+      [req.user.id, `${bType} улучшен до уровня ${newLevel}`]);
 
     res.json({ success: true, newLevel });
   } catch (err) {
@@ -438,40 +458,28 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
 // ============ СНЕСТИ ЗДАНИЕ ============
 app.post('/api/demolish', authenticateToken, async (req, res) => {
   try {
-    const { type } = req.body;
-    if (!type) return res.status(400).json({ error: 'Не указан тип здания' });
-
-    if (type === 'townhall') {
-      return res.status(400).json({ error: 'Ратушу снести нельзя' });
-    }
+    const { type, buildingId } = req.body;
+    if (!type && !buildingId) return res.status(400).json({ error: 'Не указан тип или id здания' });
 
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1', [req.user.id]);
     if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Город не найден' });
     const city = cityRes.rows[0];
 
-    const buildingRes = await pool.query(
-      'SELECT * FROM buildings WHERE city_id = $1 AND type = $2',
-      [city.id, type]
-    );
-    if (buildingRes.rows.length === 0) {
-      return res.status(404).json({ error: 'Здание не найдено' });
+    let buildingRes;
+    if (buildingId) {
+      buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND id = $2', [city.id, buildingId]);
+    } else {
+      buildingRes = await pool.query('SELECT * FROM buildings WHERE city_id = $1 AND type = $2 ORDER BY id LIMIT 1', [city.id, type]);
     }
+    if (buildingRes.rows.length === 0) return res.status(404).json({ error: 'Здание не найдено' });
 
     const building = buildingRes.rows[0];
+    if (building.type === 'townhall') return res.status(400).json({ error: 'Ратушу снести нельзя' });
 
-    // Освобождаем клетку территории
-    await pool.query(
-      'UPDATE territory_cells SET building_id = NULL WHERE building_id = $1',
-      [building.id]
-    );
-
-    // Удаляем здание
+    await pool.query('UPDATE territory_cells SET building_id = NULL WHERE building_id = $1', [building.id]);
     await pool.query('DELETE FROM buildings WHERE id = $1', [building.id]);
-
-    await pool.query(
-      'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
-      [req.user.id, `Снесено здание: ${type}`]
-    );
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Снесено здание: ${building.type}`]);
 
     res.json({ success: true });
   } catch (err) {
@@ -583,6 +591,36 @@ app.get('/api/admin/players', authenticateToken, isAdmin, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Ошибка получения игроков' });
+  }
+});
+
+// ============ АДМИН: ОЧИСТИТЬ ВСЕ ЗДАНИЯ (кроме ратуши) ============
+app.post('/api/admin/clear-buildings', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1', [req.user.id]);
+    if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Город не найден' });
+    const cityId = cityRes.rows[0].id;
+
+    // Освобождаем все клетки территории игрока
+    await pool.query(
+      `UPDATE territory_cells SET building_id = NULL
+       WHERE territory_id IN (SELECT id FROM territories WHERE player_id = $1)`,
+      [req.user.id]
+    );
+
+    // Удаляем все здания, кроме ратуши
+    await pool.query(
+      `DELETE FROM buildings WHERE city_id = $1 AND type != 'townhall'`,
+      [cityId]
+    );
+
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, 'Администратор очистил все здания (кроме ратуши).']);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Ошибка очистки зданий:', err);
+    res.status(500).json({ error: 'Ошибка очистки зданий' });
   }
 });
 
