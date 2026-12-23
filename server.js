@@ -605,7 +605,7 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
     const { playerId, resource, amount } = req.body;
-    const allowed = ['gold', 'wood', 'stone', 'food', 'science', 'steel'];
+        const allowed = ['gold', 'wood', 'stone', 'food', 'science', 'steel', 'population'];
     if (!allowed.includes(resource)) return res.status(400).json({ error: 'Неверный ресурс' });
     const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [playerId]);
     if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Игрок не найден' });
