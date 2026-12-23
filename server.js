@@ -761,23 +761,26 @@ setInterval(async () => {
       if (city.bonus_science) science *= Number(city.bonus_science);
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
-      const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
+            const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
       const foodLimit = Math.floor(storageLimit * 0.3);
       const steelLimit = Math.floor(storageLimit * 0.3);
 
+      // Мягкий лимит (как в My Lands):
+      // 1) Добыча прибавляется всегда.
+      // 2) Если ресурсов больше лимита — ничего не срезаем, но от излишка
+      //    каждый час "расхищается" 2% (0.02). Ниже лимита не опускается.
       await pool.query(
         `UPDATE cities SET 
-          gold = LEAST(gold + $1, $2),
-          wood = LEAST(wood + $3, $2),
-          stone = LEAST(stone + $4, $2),
-          food = LEAST(food + $5, $6),
-          science = LEAST(science + $7, $2),
-          steel = LEAST(steel + $8, $9),
+          gold = (gold + $1) - FLOOR(GREATEST(gold + $1 - $2, 0) * 0.02),
+          wood = (wood + $3) - FLOOR(GREATEST(wood + $3 - $2, 0) * 0.02),
+          stone = (stone + $4) - FLOOR(GREATEST(stone + $4 - $2, 0) * 0.02),
+          food = (food + $5) - FLOOR(GREATEST(food + $5 - $6, 0) * 0.02),
+          science = (science + $7) - FLOOR(GREATEST(science + $7 - $2, 0) * 0.02),
+          steel = (steel + $8) - FLOOR(GREATEST(steel + $8 - $9, 0) * 0.02),
           population = LEAST(population + $10, max_population)
          WHERE id = $11`,
         [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
       );
-    }
   } catch (err) {
     console.error('Ошибка производства:', err);
   }
