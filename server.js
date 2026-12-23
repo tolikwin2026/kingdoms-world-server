@@ -765,19 +765,42 @@ setInterval(async () => {
       const foodLimit = Math.floor(storageLimit * 0.3);
       const steelLimit = Math.floor(storageLimit * 0.3);
 
-      // Мягкий лимит (как в My Lands):
-      // 1) Добыча прибавляется всегда.
-      // 2) Если ресурсов больше лимита — ничего не срезаем, но от излишка
-      //    каждый час "расхищается" 2% (0.02). Ниже лимита не опускается.
+      // === МЯГКИЙ ЛИМИТ (КАК В MY LANDS) ===
+      // Если ресурс/население ВЫШЕ лимита:
+      //   - не срезаем до лимита;
+      //   - обычную добычу/прирост не добавляем;
+      //   - от излишка отнимаем 2% (ресурсы) или 5% (население) в час.
+      // Если НИЖЕ лимита — добавляем добычу/прирост и не превышаем лимит.
       await pool.query(
         `UPDATE cities SET 
-          gold = (gold + $1) - FLOOR(GREATEST(gold + $1 - $2, 0) * 0.02),
-          wood = (wood + $3) - FLOOR(GREATEST(wood + $3 - $2, 0) * 0.02),
-          stone = (stone + $4) - FLOOR(GREATEST(stone + $4 - $2, 0) * 0.02),
-          food = (food + $5) - FLOOR(GREATEST(food + $5 - $6, 0) * 0.02),
-          science = (science + $7) - FLOOR(GREATEST(science + $7 - $2, 0) * 0.02),
-          steel = (steel + $8) - FLOOR(GREATEST(steel + $8 - $9, 0) * 0.02),
-          population = LEAST(population + $10, max_population)
+          gold = CASE
+            WHEN gold >= $2 THEN GREATEST(gold - CEIL((gold - $2) * 0.02), $2)
+            ELSE LEAST(gold + $1, $2)
+          END,
+          wood = CASE
+            WHEN wood >= $2 THEN GREATEST(wood - CEIL((wood - $2) * 0.02), $2)
+            ELSE LEAST(wood + $3, $2)
+          END,
+          stone = CASE
+            WHEN stone >= $2 THEN GREATEST(stone - CEIL((stone - $2) * 0.02), $2)
+            ELSE LEAST(stone + $4, $2)
+          END,
+          food = CASE
+            WHEN food >= $6 THEN GREATEST(food - CEIL((food - $6) * 0.02), $6)
+            ELSE LEAST(food + $5, $6)
+          END,
+          science = CASE
+            WHEN science >= $2 THEN GREATEST(science - CEIL((science - $2) * 0.02), $2)
+            ELSE LEAST(science + $7, $2)
+          END,
+          steel = CASE
+            WHEN steel >= $9 THEN GREATEST(steel - CEIL((steel - $9) * 0.02), $9)
+            ELSE LEAST(steel + $8, $9)
+          END,
+          population = CASE
+            WHEN population >= max_population THEN GREATEST(population - CEIL((population - max_population) * 0.05), max_population)
+            ELSE LEAST(population + $10, max_population)
+          END
          WHERE id = $11`,
         [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
       );
