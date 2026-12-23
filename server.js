@@ -803,7 +803,8 @@ setInterval(async () => {
           END
          WHERE id = $11`,
         [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
-      );
+            );
+    }
   } catch (err) {
     console.error('Ошибка производства:', err);
   }
