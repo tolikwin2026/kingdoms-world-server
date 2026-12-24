@@ -21,6 +21,21 @@ const pool = new Pool({
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
 });
 
+async function recomputeMaxPopulation(cityId) {
+  await pool.query(`
+    WITH th AS (
+      SELECT COALESCE(300 + (MAX(level) - 1) * 100, 300) AS th_pop
+      FROM buildings WHERE city_id = $1 AND type = 'townhall'
+    ),
+    hs AS (
+      SELECT COALESCE(SUM(100 * level), 0) AS hs_pop
+      FROM buildings WHERE city_id = $1 AND type = 'house' AND build_ends_at IS NULL
+    )
+    UPDATE cities SET max_population = GREATEST((SELECT th_pop FROM th) + (SELECT hs_pop FROM hs), 300)
+    WHERE id = $1
+  `, [cityId]);
+}
+
 // ============ БОНУСЫ РАС ============
 const RACE_BONUSES = {
   human:     { gold: 1.2 },
@@ -225,13 +240,12 @@ async function initDB() {
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS stone INTEGER DEFAULT 0;
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS food  INTEGER DEFAULT 0;
 
-      -- === НОВЫЕ ЛИМИТЫ СКЛАДА (10 000 / население 300) ===
       ALTER TABLE cities ALTER COLUMN storage_limit SET DEFAULT 10000;
       ALTER TABLE cities ALTER COLUMN max_population SET DEFAULT 300;
       UPDATE cities SET storage_limit = GREATEST(storage_limit, 10000 + (level - 1) * 2000);
       UPDATE cities SET max_population = GREATEST(max_population, 300 + (level - 1) * 100);
 
-            CREATE INDEX IF NOT EXISTS idx_territories_origin
+      CREATE INDEX IF NOT EXISTS idx_territories_origin
         ON territories(world_id, origin_x, origin_y);
 
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_started_at TIMESTAMP DEFAULT NULL;
@@ -257,7 +271,6 @@ async function initDB() {
       WHERE c.id = th.city_id;
     `);
 
-    // === ЛЕЧИМ ДУБЛИКАТЫ ГОРОДОВ (если есть) ===
     await pool.query(`
       UPDATE buildings b
       SET city_id = m.main_id
@@ -398,7 +411,6 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [req.user.id]);
     const city = cityRes.rows[0];
 
-    // Возвращаем здания/армии по всем городам игрока (страховка от дублей городов)
     const buildingsRes = await pool.query(
       'SELECT * FROM buildings WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1) ORDER BY id',
       [req.user.id]
@@ -447,7 +459,6 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Город не найден' });
     }
 
-    // лимит одновременных строек: 1 по всему игроку
     const buildCount = await client.query(
       `SELECT COUNT(*) FROM buildings b
        JOIN cities c ON c.id = b.city_id
@@ -615,12 +626,16 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
 
     if (bType === 'townhall') {
-      const newMaxPop = 300 + (newLevel - 1) * 100;
       const newStorage = 10000 + (newLevel - 1) * 2000;
       await pool.query(
-        'UPDATE cities SET level = $1, max_population = GREATEST(max_population, $2), storage_limit = GREATEST(storage_limit, $3) WHERE id = $4',
-        [newLevel, newMaxPop, newStorage, city.id]
+        'UPDATE cities SET level = $1, storage_limit = GREATEST(storage_limit, $2) WHERE id = $3',
+        [newLevel, newStorage, city.id]
       );
+      await recomputeMaxPopulation(city.id);
+    }
+
+    if (bType === 'house') {
+      await recomputeMaxPopulation(city.id);
     }
 
     if (bType === 'warehouse') {
@@ -724,7 +739,7 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
     const { playerId, resource, amount } = req.body;
-        const allowed = ['gold', 'wood', 'stone', 'food', 'science', 'steel', 'population'];
+    const allowed = ['gold', 'wood', 'stone', 'food', 'science', 'steel', 'population'];
     if (!allowed.includes(resource)) return res.status(400).json({ error: 'Неверный ресурс' });
     const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [playerId]);
     if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Игрок не найден' });
@@ -818,7 +833,7 @@ app.post('/api/admin/clear-buildings', authenticateToken, isAdmin, async (req, r
   }
 });
 
-// ============ АДМИН: УДАЛИТЬ МУСОРНЫЕ ЗДАНИЯ (не привязанные к клеткам) ============
+// ============ АДМИН: УДАЛИТЬ МУСОРНЫЕ ЗДАНИЯ ============
 app.post('/api/admin/cleanup-orphan-buildings', authenticateToken, isAdmin, async (req, res) => {
   try {
     const result = await pool.query(
@@ -850,7 +865,7 @@ setInterval(async () => {
     `);
     for (const city of citiesRes.rows) {
       const buildingsRes = await pool.query(
-        'SELECT * FROM buildings WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)',
+        'SELECT * FROM buildings WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1) AND build_ends_at IS NULL',
         [city.player_id]
       );
       let gold = 0, wood = 0, stone = 0, food = 0, science = 0, steel = 0;
@@ -858,12 +873,13 @@ setInterval(async () => {
 
       for (const b of buildingsRes.rows) {
         if (b.level <= 0) continue;
-        if (b.type === 'sawmill')   wood   += 30 * b.level;
-        if (b.type === 'quarry')    stone  += 30 * b.level;
-        if (b.type === 'farm')      food   += 15 * b.level;
-        if (b.type === 'goldmine')  gold   += 50 * b.level;
-        if (b.type === 'steelmine') steel  += 5  * b.level;
-        if (b.type === 'alchemist') science += 5 + 15 * (b.level - 1);
+        if (b.type === 'sawmill')   wood   += 15 * b.level;
+        if (b.type === 'quarry')    stone  += 15 * b.level;
+        if (b.type === 'farm')      food   += 14 * b.level;
+        if (b.type === 'goldmine')  gold   += 45 * b.level;
+        if (b.type === 'steelmine') steel  += 6  * b.level;
+        if (b.type === 'alchemist') science += 5 * b.level;
+        if (b.type === 'house')     popGrowth += 2 * b.level;
       }
 
       const raceBonus = RACE_BONUSES[city.race] || {};
@@ -880,16 +896,10 @@ setInterval(async () => {
       if (city.bonus_science) science *= Number(city.bonus_science);
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
-            const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
+      const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
       const foodLimit = Math.floor(storageLimit * 0.3);
       const steelLimit = Math.floor(storageLimit * 0.3);
 
-      // === МЯГКИЙ ЛИМИТ (КАК В MY LANDS) ===
-      // Если ресурс/население ВЫШЕ лимита:
-      //   - не срезаем до лимита;
-      //   - обычную добычу/прирост не добавляем;
-      //   - от излишка отнимаем 2% (ресурсы) или 5% (население) в час.
-      // Если НИЖЕ лимита — добавляем добычу/прирост и не превышаем лимит.
       await pool.query(
         `UPDATE cities SET 
           gold = CASE
@@ -922,12 +932,39 @@ setInterval(async () => {
           END
          WHERE id = $11`,
         [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
-            );
+      );
     }
   } catch (err) {
     console.error('Ошибка производства:', err);
   }
 }, 3600000);
+
+// ============ ЗАВЕРШЕНИЕ СТРОЕК (КАЖДЫЕ 5 СЕК) ============
+setInterval(async () => {
+  try {
+    const due = await pool.query(
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, c.player_id
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.build_ends_at IS NOT NULL AND b.build_ends_at <= NOW()`
+    );
+    for (const b of due.rows) {
+      if (b.build_builders > 0) {
+        await pool.query('UPDATE cities SET population = population + $1 WHERE id = $2',
+          [b.build_builders, b.city_id]);
+      }
+      await pool.query(
+        'UPDATE buildings SET build_started_at = NULL, build_ends_at = NULL, build_builders = 0, build_needed = 0 WHERE id = $1',
+        [b.id]
+      );
+      await recomputeMaxPopulation(b.city_id);
+      await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [b.player_id, `Построено: ${b.type} (ур. ${b.level})`]);
+    }
+  } catch (err) {
+    console.error('Ошибка завершения строек:', err);
+  }
+}, 5000);
 
 // ============ СПИСОК МИРОВ (с бонусами) ============
 app.get('/api/worlds', async (req, res) => {
@@ -995,7 +1032,8 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
     const territory = t.rows[0];
 
     const cells = await pool.query(
-      `SELECT tc.*, b.type AS building_type, b.level AS building_level
+      `SELECT tc.*, b.type AS building_type, b.level AS building_level,
+              b.build_ends_at, b.build_builders, b.build_needed
        FROM territory_cells tc
        LEFT JOIN buildings b ON b.id = tc.building_id
        WHERE tc.territory_id = $1
