@@ -896,6 +896,83 @@ app.post('/api/admin/cleanup-orphan-buildings', authenticateToken, isAdmin, asyn
   }
 });
 
+// ============ АДМИН: ЗАВЕРШИТЬ ОДНУ СТРОЙКУ ============
+app.post('/api/admin/finish-building', authenticateToken, isAdmin, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { buildingId } = req.body;
+    if (!buildingId) return res.status(400).json({ error: 'Не указано здание' });
+
+    await client.query('BEGIN');
+
+    const bRes = await client.query(
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, c.player_id
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND b.build_ends_at IS NOT NULL
+       FOR UPDATE OF b`,
+      [buildingId]
+    );
+    if (bRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Стройка не найдена' });
+    }
+
+    const b = bRes.rows[0];
+    if (b.build_builders > 0) {
+      await client.query('UPDATE cities SET population = population + $1 WHERE id = $2', [b.build_builders, b.city_id]);
+    }
+    await client.query(
+      'UPDATE buildings SET build_started_at = NULL, build_ends_at = NULL, build_builders = 0, build_needed = 0 WHERE id = $1',
+      [b.id]
+    );
+    await client.query('COMMIT');
+
+    await recomputeMaxPopulation(b.city_id);
+    await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [b.player_id, `Админ завершил стройку: ${b.type} (ур. ${b.level})`]);
+
+    res.json({ success: true });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка завершения стройки:', err);
+    res.status(500).json({ error: 'Ошибка завершения стройки' });
+  } finally {
+    client.release();
+  }
+});
+
+// ============ АДМИН: ЗАВЕРШИТЬ ВСЕ СТРОЙКИ ИГРОКА ============
+app.post('/api/admin/finish-buildings', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const due = await pool.query(
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, c.player_id
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.build_ends_at IS NOT NULL AND c.player_id = $1`,
+      [req.user.id]
+    );
+    let finished = 0;
+    for (const b of due.rows) {
+      if (b.build_builders > 0) {
+        await pool.query('UPDATE cities SET population = population + $1 WHERE id = $2', [b.build_builders, b.city_id]);
+      }
+      await pool.query(
+        'UPDATE buildings SET build_started_at = NULL, build_ends_at = NULL, build_builders = 0, build_needed = 0 WHERE id = $1',
+        [b.id]
+      );
+      await recomputeMaxPopulation(b.city_id);
+      await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [b.player_id, `Админ завершил стройку: ${b.type} (ур. ${b.level})`]);
+      finished++;
+    }
+    res.json({ success: true, finished });
+  } catch (err) {
+    console.error('Ошибка завершения строек:', err);
+    res.status(500).json({ error: 'Ошибка завершения строек' });
+  }
+});
+
 // ============ ПРОИЗВОДСТВО РЕСУРСОВ (РАЗ В ЧАС) ============
 setInterval(async () => {
   try {
