@@ -56,12 +56,18 @@ const BUILDING_COSTS = {
   sword_academy:        { wood: 180, stone: 150, gold: 150 },
   cavalry_barracks:     { wood: 200, stone: 180, gold: 160 },
   sky_academy:          { wood: 220, stone: 200, gold: 200 },
+  archer_barracks:      { wood: 190, stone: 160, gold: 150 },
   monastery:            { wood: 160, stone: 200, gold: 120 },
   construction_academy: { wood: 180, stone: 160, gold: 130 },
   merchant_school:      { wood: 150, stone: 120, gold: 100 },
   scout_house:          { wood: 160, stone: 130, gold: 120 },
   watch_yard:           { wood: 140, stone: 140, gold: 110 },
   discovery_academy:    { wood: 200, stone: 180, gold: 170 },
+
+  vision_sanctuary:     { wood: 170, stone: 150, gold: 140 },
+  reflection_chamber:   { wood: 180, stone: 160, gold: 150 },
+  fortification:        { wood: 100, stone: 150, gold: 70 },
+  magic_bastion:        { wood: 120, stone: 180, gold: 100 },
 };
 
 // ============ ПРОВЕРКА БАЗЫ ============
