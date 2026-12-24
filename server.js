@@ -520,7 +520,7 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       'farm', 'steelmine', 'vision_sanctuary', 'reflection_chamber'
     ];
 
-    if (!isCity) {
+        if (!isCity) {
       if (!SETTLEMENT_ALLOWED.includes(type)) {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Строится только в городе' });
