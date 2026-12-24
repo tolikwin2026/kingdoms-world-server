@@ -593,13 +593,7 @@ app.post('/api/build', authenticateToken, async (req, res) => {
 
     await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
 
-    const newBuilding = await client.query(
-      `INSERT INTO buildings (city_id, type, level, grid_x, grid_y,
-        build_started_at, build_ends_at, build_builders, build_needed)
-       VALUES ($1, $2, 1, $3, $4, NOW(), NOW() + ($5 || ' seconds')::interval, $6, $7)
-       RETURNING *`,
-      [city.id, type, gridX ?? null, gridY ?? null, timeSec, used, need]
-    );
+        // старый блок newBuilding удалён — используется новый (instantMode)
 
     await client.query(
       `UPDATE territory_cells SET building_id = $1 WHERE id = $2`,
