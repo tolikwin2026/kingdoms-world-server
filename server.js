@@ -531,10 +531,7 @@ app.post('/api/build', authenticateToken, async (req, res) => {
         return res.status(400).json({ error: 'Строится только в посёлке' });
       }
     }
-    if (!rules.onlySettlement && !isCity) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Строится только в городе' });
-    }
+        // (старая проверка удалена — теперь работает только SETTLEMENT_ALLOWED / SETTLEMENT_ONLY выше)
 
     if (rules.maxPerCity) {
       const cnt = await client.query(
