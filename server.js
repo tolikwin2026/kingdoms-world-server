@@ -428,13 +428,14 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     const logRes = await pool.query('SELECT * FROM event_log WHERE player_id = $1 ORDER BY created_at DESC LIMIT 30', [req.user.id]);
     const mapRes = await pool.query('SELECT * FROM map_cells ORDER BY y, x');
 
-    res.json({
+        res.json({
       player: playerRes.rows[0],
       city,
       buildings: buildingsRes.rows,
       army: armyRes.rows,
       log: logRes.rows,
       map: mapRes.rows,
+      server_now: Date.now(),
     });
   } catch (err) {
     console.error(err);
