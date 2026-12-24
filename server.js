@@ -428,14 +428,15 @@ app.get('/api/state', authenticateToken, async (req, res) => {
 app.post('/api/build', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
-    const { type, cellId, gridX, gridY } = req.body;
+    const { type, cellId, gridX, gridY, buildersUsed } = req.body;
     if (!type) return res.status(400).json({ error: 'Не указан тип здания' });
     if (!cellId && (gridX === undefined || gridY === undefined)) {
       return res.status(400).json({ error: 'Не указаны параметры постройки' });
     }
 
     const base = BUILDING_COSTS[type];
-    if (!base) return res.status(400).json({ error: 'Неизвестный тип здания' });
+    const rules = BUILDING_RULES[type];
+    if (!base || !rules) return res.status(400).json({ error: 'Неизвестный тип здания' });
 
     await client.query('BEGIN');
 
@@ -446,10 +447,22 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Город не найден' });
     }
 
+    // лимит одновременных строек: 1 по всему игроку
+    const buildCount = await client.query(
+      `SELECT COUNT(*) FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE c.player_id = $1 AND b.build_ends_at IS NOT NULL`,
+      [req.user.id]
+    );
+    if (parseInt(buildCount.rows[0].count) >= 1) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Уже идёт строительство (лимит: 1)' });
+    }
+
     let cellRes;
     if (cellId) {
       cellRes = await client.query(
-        `SELECT tc.id, tc.building_id
+        `SELECT tc.id, tc.building_id, tc.cell_type
          FROM territory_cells tc
          JOIN territories t ON t.id = tc.territory_id
          WHERE t.player_id = $1 AND tc.id = $2
@@ -458,7 +471,7 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       );
     } else {
       cellRes = await client.query(
-        `SELECT tc.id, tc.building_id
+        `SELECT tc.id, tc.building_id, tc.cell_type
          FROM territory_cells tc
          JOIN territories t ON t.id = tc.territory_id
          WHERE t.player_id = $1
@@ -478,6 +491,28 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Клетка уже занята' });
     }
 
+    const isCity = cellRes.rows[0].cell_type === 'city';
+
+    if (rules.onlySettlement && isCity) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Строится только в посёлке' });
+    }
+    if (!rules.onlySettlement && !isCity) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Строится только в городе' });
+    }
+
+    if (rules.maxPerCity) {
+      const cnt = await client.query(
+        'SELECT COUNT(*) FROM buildings WHERE city_id = $1 AND type = $2',
+        [city.id, type]
+      );
+      if (parseInt(cnt.rows[0].count) >= rules.maxPerCity) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Во владении может быть построено не более ${rules.maxPerCity} зданий данного типа` });
+      }
+    }
+
     for (const [resource, val] of Object.entries(base)) {
       if (city[resource] < val) {
         await client.query('ROLLBACK');
@@ -489,9 +524,25 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       await client.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
     }
 
+    const need = rules.builders;
+    let used = (buildersUsed === undefined || buildersUsed === null)
+      ? Math.min(city.population, need)
+      : Math.min(Number(buildersUsed), need);
+    if (used > city.population) used = city.population;
+    if (used <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+    }
+    const timeSec = Math.max(1, Math.round(rules.time * need / used));
+
+    await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
     const newBuilding = await client.query(
-      'INSERT INTO buildings (city_id, type, level, grid_x, grid_y) VALUES ($1, $2, 1, $3, $4) RETURNING *',
-      [city.id, type, gridX ?? null, gridY ?? null]
+      `INSERT INTO buildings (city_id, type, level, grid_x, grid_y,
+        build_started_at, build_ends_at, build_builders, build_needed)
+       VALUES ($1, $2, 1, $3, $4, NOW(), NOW() + ($5 || ' seconds')::interval, $6, $7)
+       RETURNING *`,
+      [city.id, type, gridX ?? null, gridY ?? null, timeSec, used, need]
     );
 
     await client.query(
@@ -500,10 +551,10 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     );
 
     await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
-      [req.user.id, `Построено здание: ${type}`]);
+      [req.user.id, `Начато строительство: ${type}`]);
 
     await client.query('COMMIT');
-    res.json({ success: true, building: newBuilding.rows[0] });
+    res.json({ success: true, building: newBuilding.rows[0], timeSec });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch {}
     console.error(err);
