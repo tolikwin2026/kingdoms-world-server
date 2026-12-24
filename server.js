@@ -555,16 +555,41 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       await client.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
     }
 
+        const instantMode = req.body.instant === true && req.user.role === 'admin';
     const need = rules.builders;
-    let used = (buildersUsed === undefined || buildersUsed === null)
-      ? Math.min(city.population, need)
-      : Math.min(Number(buildersUsed), need);
-    if (used > city.population) used = city.population;
-    if (used <= 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+    let used = 0;
+    let timeSec = 0;
+
+    if (!instantMode) {
+      used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, need)
+        : Math.min(Number(buildersUsed), need);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+      timeSec = Math.max(1, Math.round(rules.time * need / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
     }
-    const timeSec = Math.max(1, Math.round(rules.time * need / used));
+
+    let newBuilding;
+    if (instantMode) {
+      newBuilding = await client.query(
+        `INSERT INTO buildings (city_id, type, level, grid_x, grid_y, build_started_at, build_ends_at, build_builders, build_needed)
+         VALUES ($1, $2, 1, $3, $4, NULL, NULL, 0, 0)
+         RETURNING *`,
+        [city.id, type, gridX ?? null, gridY ?? null]
+      );
+    } else {
+      newBuilding = await client.query(
+        `INSERT INTO buildings (city_id, type, level, grid_x, grid_y,
+          build_started_at, build_ends_at, build_builders, build_needed)
+         VALUES ($1, $2, 1, $3, $4, NOW(), NOW() + ($5 || ' seconds')::interval, $6, $7)
+         RETURNING *`,
+        [city.id, type, gridX ?? null, gridY ?? null, timeSec, used, need]
+      );
+    }
 
     await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
 
