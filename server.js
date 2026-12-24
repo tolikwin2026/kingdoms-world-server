@@ -508,11 +508,28 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Клетка уже занята' });
     }
 
-    const isCity = cellRes.rows[0].cell_type === 'city';
+        const isCity = cellRes.rows[0].cell_type === 'city';
 
-    if (rules.onlySettlement && isCity) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Строится только в посёлке' });
+    // В посёлке можно строить: все 6 добывающих + Святилище видений + Палата отражений
+    const SETTLEMENT_ALLOWED = [
+      'alchemist', 'sawmill', 'quarry', 'goldmine', 'farm', 'steelmine',
+      'vision_sanctuary', 'reflection_chamber'
+    ];
+    // Эти здания — только для посёлка (в городе нельзя)
+    const SETTLEMENT_ONLY = [
+      'farm', 'steelmine', 'vision_sanctuary', 'reflection_chamber'
+    ];
+
+    if (!isCity) {
+      if (!SETTLEMENT_ALLOWED.includes(type)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Строится только в городе' });
+      }
+    } else {
+      if (SETTLEMENT_ONLY.includes(type)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Строится только в посёлке' });
+      }
     }
     if (!rules.onlySettlement && !isCity) {
       await client.query('ROLLBACK');
