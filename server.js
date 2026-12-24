@@ -412,7 +412,13 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     const city = cityRes.rows[0];
 
     const buildingsRes = await pool.query(
-      'SELECT * FROM buildings WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1) ORDER BY id',
+      `SELECT id, city_id, type, level, grid_x, grid_y,
+              build_started_at AT TIME ZONE 'UTC' AS build_started_at,
+              build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
+              build_builders, build_needed
+       FROM buildings
+       WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)
+       ORDER BY id`,
       [req.user.id]
     );
     const armyRes = await pool.query(
@@ -435,7 +441,6 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     res.status(500).json({ error: 'Ошибка получения состояния' });
   }
 });
-
 // ============ ПОСТРОИТЬ ЗДАНИЕ (ТРАНЗАКЦИЯ + БЛОКИРОВКА КЛЕТКИ) ============
 app.post('/api/build', authenticateToken, async (req, res) => {
   const client = await pool.connect();
