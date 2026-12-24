@@ -970,7 +970,88 @@ setInterval(async () => {
     console.error('Ошибка завершения строек:', err);
   }
 }, 5000);
+// ============ СМЕНА СТРОИТЕЛЕЙ НА СТРОЙКЕ ============
+app.post('/api/build-workers', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { buildingId, builders } = req.body;
+    if (!buildingId || builders === undefined || builders === null) {
+      return res.status(400).json({ error: 'Не указаны параметры' });
+    }
 
+    await client.query('BEGIN');
+
+    const bRes = await client.query(
+      `SELECT b.id, b.city_id, b.build_builders, b.build_needed, b.build_ends_at,
+              c.population
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND c.player_id = $2
+       FOR UPDATE OF b`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Здание не найдено' });
+    }
+    const b = bRes.rows[0];
+    if (!b.build_ends_at) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Здание уже построено' });
+    }
+
+    const oldBuilders = b.build_builders;
+    const need = b.build_needed;
+    let newBuilders = Math.max(1, Math.min(Number(builders), need));
+    if (!Number.isFinite(newBuilders)) newBuilders = 1;
+
+    if (newBuilders === oldBuilders) {
+      await client.query('ROLLBACK');
+      return res.json({ success: true, message: 'Без изменений' });
+    }
+
+    const diff = newBuilders - oldBuilders;
+    if (diff > 0 && b.population < diff) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает населения' });
+    }
+
+    if (diff !== 0) {
+      await client.query(
+        'UPDATE cities SET population = population - $1 WHERE id = $2',
+        [diff, b.city_id]
+      );
+    }
+
+    await client.query(
+      `UPDATE buildings SET
+         build_builders = $1,
+         build_ends_at = GREATEST(NOW(), NOW() + (build_ends_at - NOW()) * build_builders / $1::numeric)
+       WHERE id = $2`,
+      [newBuilders, buildingId]
+    );
+
+    await client.query('COMMIT');
+
+    const freshRes = await client.query(
+      `SELECT build_started_at AT TIME ZONE 'UTC' AS build_started_at,
+              build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
+              build_builders, build_needed
+       FROM buildings WHERE id = $1`,
+      [buildingId]
+    );
+
+    res.json({ success: true, building: freshRes.rows[0] });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка смены строителей:', err);
+    res.status(500).json({ error: 'Ошибка смены строителей' });
+  } finally {
+    client.release();
+  }
+});
+
+// ============ СПИСОК МИРОВ (с бонусами) ============
 // ============ СПИСОК МИРОВ (с бонусами) ============
 app.get('/api/worlds', async (req, res) => {
   try {
