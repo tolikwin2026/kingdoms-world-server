@@ -231,8 +231,30 @@ async function initDB() {
       UPDATE cities SET storage_limit = GREATEST(storage_limit, 10000 + (level - 1) * 2000);
       UPDATE cities SET max_population = GREATEST(max_population, 300 + (level - 1) * 100);
 
-      CREATE INDEX IF NOT EXISTS idx_territories_origin
+            CREATE INDEX IF NOT EXISTS idx_territories_origin
         ON territories(world_id, origin_x, origin_y);
+
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_started_at TIMESTAMP DEFAULT NULL;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_ends_at TIMESTAMP DEFAULT NULL;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_builders INTEGER DEFAULT 0;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_needed INTEGER DEFAULT 0;
+
+      WITH th AS (
+        SELECT c.id AS city_id, COALESCE(300 + (MAX(b.level) - 1) * 100, 300) AS th_pop
+        FROM cities c
+        LEFT JOIN buildings b ON b.city_id = c.id AND b.type = 'townhall'
+        GROUP BY c.id
+      ),
+      hs AS (
+        SELECT c.id AS city_id, COALESCE(SUM(100 * b.level), 0) AS hs_pop
+        FROM cities c
+        LEFT JOIN buildings b ON b.city_id = c.id AND b.type = 'house' AND b.build_ends_at IS NULL
+        GROUP BY c.id
+      )
+      UPDATE cities c
+      SET max_population = GREATEST(th.th_pop + hs.hs_pop, 300)
+      FROM th JOIN hs ON hs.city_id = th.city_id
+      WHERE c.id = th.city_id;
     `);
 
     // === ЛЕЧИМ ДУБЛИКАТЫ ГОРОДОВ (если есть) ===
