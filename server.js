@@ -738,32 +738,71 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
     const { unitType } = req.body;
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [req.user.id]);
     const city = cityRes.rows[0];
-    const barracksRes = await pool.query(
-      `SELECT b.* FROM buildings b
-       JOIN cities c ON c.id = b.city_id
-       WHERE c.player_id = $1 AND b.type = $2`,
-      [req.user.id, 'barracks']
-    );
-    if (!barracksRes.rows[0] || barracksRes.rows[0].level === 0) {
-      return res.status(400).json({ error: 'Нужна Казарма' });
-    }
+    if (!city) return res.status(404).json({ error: 'Город не найден' });
 
     const unitCosts = {
-      warrior: { gold: 30, food: 20 },
-      archer: { gold: 40, food: 25 },
-      cavalry: { gold: 60, food: 40 },
+      warrior: { gold: 30, food: 20, population: 2 },
+      archer: { gold: 40, food: 25, population: 2 },
+      cavalry: { gold: 60, food: 40, population: 2 },
+      servants: { gold: 10, wood: 8, food: 1, population: 4 },
+      sky: { gold: 40, food: 40, steel: 10, population: 40 },
+      monk: { gold: 60, food: 450, steel: 70, population: 20 },
     };
     const cost = unitCosts[unitType];
     if (!cost) return res.status(400).json({ error: 'Неизвестный тип войск' });
-    if (city.gold < cost.gold || city.food < cost.food) {
-      return res.status(400).json({ error: 'Не хватает ресурсов' });
-    }
-    if (city.population < 2) return res.status(400).json({ error: 'Недостаточно населения' });
 
-    await pool.query('UPDATE cities SET gold = gold - $1, food = food - $2, population = population - 2 WHERE id = $3',
-      [cost.gold, cost.food, city.id]);
-    await pool.query('UPDATE armies SET count = count + 1 WHERE city_id = $1 AND unit_type = $2',
-      [city.id, unitType]);
+    const requiredBuildings = {
+      warrior: ['barracks', 'sword_academy'],
+      archer: ['barracks', 'archer_barracks'],
+      cavalry: ['barracks', 'cavalry_barracks'],
+      servants: ['servants'],
+      sky: ['sky_academy'],
+      monk: ['monastery'],
+    };
+    const allowed = requiredBuildings[unitType] || [];
+    if (allowed.length > 0) {
+      const bRes = await pool.query(
+        `SELECT b.type FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.type = ANY($2::text[]) AND b.level > 0`,
+        [req.user.id, allowed]
+      );
+      if (bRes.rows.length === 0) {
+        return res.status(400).json({ error: 'Нужно соответствующее здание' });
+      }
+    }
+
+    for (const [resName, val] of Object.entries(cost)) {
+      if (resName === 'population') continue;
+      if ((city[resName] || 0) < val) {
+        return res.status(400).json({ error: `Не хватает ${resName}` });
+      }
+    }
+    if (city.population < cost.population) {
+      return res.status(400).json({ error: 'Недостаточно населения' });
+    }
+
+    const updates = [];
+    const params = [];
+    let idx = 1;
+    for (const [resName, val] of Object.entries(cost)) {
+      if (resName === 'population') continue;
+      updates.push(`${resName} = ${resName} - $${idx}`);
+      params.push(val);
+      idx++;
+    }
+    updates.push(`population = population - $${idx}`);
+    params.push(cost.population);
+    idx++;
+    params.push(city.id);
+    await pool.query(`UPDATE cities SET ${updates.join(', ')} WHERE id = $${idx}`, params);
+
+    await pool.query(
+      `INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, 1)
+       ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + 1`,
+      [city.id, unitType]
+    );
+
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `Нанят ${unitType}`]);
 
