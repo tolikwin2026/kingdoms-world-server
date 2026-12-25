@@ -1050,6 +1050,48 @@ app.post('/api/shelter/move', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ УБЕЖИЩЕ: ПЕРЕМЕЩЕНИЕ ВОЙСК ============
+app.post('/api/shelter/move', authenticateToken, async (req, res) => {
+  try {
+    const { unitType, amount, direction } = req.body;
+    const allowed = ['warrior', 'archer', 'cavalry', 'servants', 'sky', 'monk'];
+    if (!allowed.includes(unitType)) return res.status(400).json({ error: 'Неизвестный тип войск' });
+    const amt = Math.floor(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ error: 'Неверное количество' });
+    if (direction !== 'to_shelter' && direction !== 'to_city') return res.status(400).json({ error: 'Неверное направление' });
+
+    const cityRes = await pool.query('SELECT id FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [req.user.id]);
+    if (cityRes.rows.length === 0) return res.status(404).json({ error: 'Город не найден' });
+    const cityId = cityRes.rows[0].id;
+
+    const aRes = await pool.query(
+      'SELECT id, count, shelter_count FROM armies WHERE city_id = $1 AND unit_type = $2',
+      [cityId, unitType]
+    );
+    if (aRes.rows.length === 0) return res.status(400).json({ error: 'Нет таких войск' });
+    const row = aRes.rows[0];
+
+    if (direction === 'to_shelter') {
+      if (row.count < amt) return res.status(400).json({ error: 'Недостаточно войск в городе' });
+      await pool.query(
+        'UPDATE armies SET count = count - $1, shelter_count = COALESCE(shelter_count, 0) + $1 WHERE id = $2',
+        [amt, row.id]
+      );
+    } else {
+      if ((row.shelter_count || 0) < amt) return res.status(400).json({ error: 'Недостаточно войск в убежище' });
+      await pool.query(
+        'UPDATE armies SET count = count + $1, shelter_count = COALESCE(shelter_count, 0) - $1 WHERE id = $2',
+        [amt, row.id]
+      );
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Ошибка убежища:', err);
+    res.status(500).json({ error: 'Ошибка убежища' });
+  }
+});
+
 // ============ ПРОИЗВОДСТВО РЕСУРСОВ (РАЗ В ЧАС) ============
 setInterval(async () => {
   try {
