@@ -236,9 +236,10 @@ async function initDB() {
         building_id INTEGER REFERENCES buildings(id) ON DELETE SET NULL,
         UNIQUE(territory_id, cell_type, settlement_id, cell_number)
       );
-            ALTER TABLE cities ADD COLUMN IF NOT EXISTS steel INTEGER DEFAULT 0;
+                  ALTER TABLE cities ADD COLUMN IF NOT EXISTS steel INTEGER DEFAULT 0;
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS stone INTEGER DEFAULT 0;
       ALTER TABLE cities ADD COLUMN IF NOT EXISTS food  INTEGER DEFAULT 0;
+      ALTER TABLE armies ADD COLUMN IF NOT EXISTS shelter_count INTEGER DEFAULT 0;
       ALTER TABLE armies ADD COLUMN IF NOT EXISTS shelter_count INTEGER DEFAULT 0;
 
       ALTER TABLE cities ALTER COLUMN storage_limit SET DEFAULT 10000;
