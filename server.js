@@ -180,11 +180,21 @@ async function initDB() {
         name VARCHAR(100),
         UNIQUE(x, y)
       );
-      CREATE TABLE IF NOT EXISTS event_log (
+            CREATE TABLE IF NOT EXISTS event_log (
         id SERIAL PRIMARY KEY,
         player_id INTEGER REFERENCES players(id) ON DELETE CASCADE,
         message TEXT NOT NULL,
         created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS training_queue (
+        id SERIAL PRIMARY KEY,
+        city_id INTEGER REFERENCES cities(id) ON DELETE CASCADE,
+        unit_type VARCHAR(50) NOT NULL,
+        count INTEGER DEFAULT 1,
+        started_at TIMESTAMP DEFAULT NOW(),
+        ends_at TIMESTAMP NOT NULL,
+        builders INTEGER DEFAULT 0,
+        needed INTEGER DEFAULT 0
       );
     `);
 
