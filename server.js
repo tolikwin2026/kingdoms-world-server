@@ -882,6 +882,35 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Город не найден' });
     }
 
+        if (unitType === 'merchant') {
+      const schoolRes = await client.query(
+        `SELECT b.level FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.type = 'merchant_school' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id]
+      );
+      if (schoolRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно Купеческое училище' });
+      }
+      const limit = schoolRes.rows[0].level;
+      const prepRes = await client.query(
+        `SELECT COALESCE(count, 0) AS cnt FROM armies WHERE city_id = $1 AND unit_type = 'merchant'`,
+        [city.id]
+      );
+      const prepared = Number(prepRes.rows[0]?.cnt || 0);
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt FROM training_queue WHERE city_id = $1 AND unit_type = 'merchant'`,
+        [city.id]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (prepared + inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Лимит купцов: ${limit} (уровень училища). Подготовлено: ${prepared}, в очереди: ${inQueue}` });
+      }
+    }
+
     const needed = rule.needed * cnt;
     let used = (builders === undefined || builders === null)
       ? Math.min(city.population, needed)
