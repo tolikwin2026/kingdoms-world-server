@@ -926,6 +926,81 @@ app.post('/api/train', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ТРЕНИРОВКА: СМЕНА СТРОИТЕЛЕЙ ============
+app.post('/api/train-workers', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { queueId, builders } = req.body;
+    if (!queueId || builders === undefined || builders === null) {
+      return res.status(400).json({ error: 'Не указаны параметры' });
+    }
+
+    await client.query('BEGIN');
+
+    const qRes = await client.query(
+      `SELECT q.id, q.city_id, q.builders, q.needed, q.ends_at, c.population
+       FROM training_queue q
+       JOIN cities c ON c.id = q.city_id
+       WHERE q.id = $1 AND c.player_id = $2
+       FOR UPDATE OF q`,
+      [queueId, req.user.id]
+    );
+    if (qRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Заказ не найден' });
+    }
+
+    const q = qRes.rows[0];
+    const oldBuilders = q.builders;
+    const need = q.needed;
+    let newBuilders = Math.max(1, Math.min(Number(builders), need));
+    if (!Number.isFinite(newBuilders)) newBuilders = 1;
+
+    if (newBuilders === oldBuilders) {
+      await client.query('ROLLBACK');
+      return res.json({ success: true, message: 'Без изменений' });
+    }
+
+    const diff = newBuilders - oldBuilders;
+    if (diff > 0 && q.population < diff) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает населения' });
+    }
+
+    await client.query(
+      'UPDATE cities SET population = population - $1 WHERE id = $2',
+      [diff, q.city_id]
+    );
+
+    await client.query(
+      `UPDATE training_queue SET
+         builders = $1,
+         ends_at = GREATEST(NOW(), NOW() + (ends_at - NOW()) * builders / $1::numeric)
+       WHERE id = $2`,
+      [newBuilders, queueId]
+    );
+
+    await client.query('COMMIT');
+
+    const freshRes = await client.query(
+      `SELECT id, city_id, unit_type, count,
+              started_at AT TIME ZONE 'UTC' AS started_at,
+              ends_at AT TIME ZONE 'UTC' AS ends_at,
+              builders, needed
+       FROM training_queue WHERE id = $1`,
+      [queueId]
+    );
+
+    res.json({ success: true, queue: freshRes.rows[0] });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка смены строителей на тренировке:', err);
+    res.status(500).json({ error: 'Ошибка смены строителей' });
+  } finally {
+    client.release();
+  }
+});
+
 // ============ АДМИН: ВЫДАТЬ РЕСУРСЫ ============
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
