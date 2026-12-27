@@ -452,7 +452,8 @@ app.get('/api/state', authenticateToken, async (req, res) => {
       army: armyRes.rows,
       log: logRes.rows,
       map: mapRes.rows,
-      server_now: Date.now(),
+            server_now: Date.now(),
+      training: trainingRes.rows,
     });
   } catch (err) {
     console.error(err);
