@@ -830,6 +830,102 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ТРЕНИРОВКА: ЗАКАЗАТЬ ============
+app.post('/api/train', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { unitType, count, builders } = req.body;
+    const rule = TRAIN_RULES[unitType];
+    if (!rule) return res.status(400).json({ error: 'Неизвестный тип юнита' });
+
+    const cnt = Math.floor(Number(count));
+    if (!Number.isFinite(cnt) || cnt < 1 || cnt > 100) {
+      return res.status(400).json({ error: 'Количество от 1 до 100' });
+    }
+
+    const requiredBuilding = {
+      merchant: 'merchant_school',
+    }[unitType];
+    if (requiredBuilding) {
+      const bRes = await pool.query(
+        `SELECT b.id FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.type = $2 AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, requiredBuilding]
+      );
+      if (bRes.rows.length === 0) {
+        return res.status(400).json({ error: 'Нужно соответствующее здание' });
+      }
+    }
+
+    await client.query('BEGIN');
+
+    const cityRes = await client.query(
+      'SELECT * FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1',
+      [req.user.id]
+    );
+    const city = cityRes.rows[0];
+    if (!city) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Город не найден' });
+    }
+
+    const needed = rule.needed * cnt;
+    let used = (builders === undefined || builders === null)
+      ? Math.min(city.population, needed)
+      : Math.min(Number(builders), needed);
+    if (!Number.isFinite(used)) used = 0;
+    if (used <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+    }
+
+    const totalGold = rule.gold * cnt;
+    const totalPop = rule.population * cnt;
+
+    if (city.gold < totalGold) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает золота' });
+    }
+    if (city.population < totalPop + used) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает населения' });
+    }
+
+    await client.query(
+      'UPDATE cities SET gold = gold - $1, population = population - $2 WHERE id = $3',
+      [totalGold, totalPop + used, city.id]
+    );
+
+    const timeSec = Math.max(1, Math.round(rule.baseTime * needed / used));
+
+    const qRes = await client.query(
+      `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed)
+       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, $5, $6)
+       RETURNING id, city_id, unit_type, count,
+                 started_at AT TIME ZONE 'UTC' AS started_at,
+                 ends_at AT TIME ZONE 'UTC' AS ends_at,
+                 builders, needed`,
+      [city.id, unitType, cnt, timeSec, used, needed]
+    );
+
+    await client.query(
+      'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Заказан ${unitType} ×${cnt}`]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, queue: qRes.rows[0], timeSec });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка заказа тренировки:', err);
+    res.status(500).json({ error: 'Ошибка заказа тренировки' });
+  } finally {
+    client.release();
+  }
+});
+
 // ============ АДМИН: ВЫДАТЬ РЕСУРСЫ ============
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
