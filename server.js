@@ -1001,6 +1001,57 @@ app.post('/api/train-workers', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ТРЕНИРОВКА: ОТМЕНА ЗАКАЗА ============
+app.post('/api/train/cancel', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { queueId } = req.body;
+    if (!queueId) return res.status(400).json({ error: 'Не указан заказ' });
+
+    await client.query('BEGIN');
+
+    const qRes = await client.query(
+      `SELECT q.id, q.city_id, q.unit_type, q.count, q.builders, q.needed, c.player_id
+       FROM training_queue q
+       JOIN cities c ON c.id = q.city_id
+       WHERE q.id = $1 AND c.player_id = $2
+       FOR UPDATE OF q`,
+      [queueId, req.user.id]
+    );
+    if (qRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Заказ не найден' });
+    }
+
+    const q = qRes.rows[0];
+    const rule = TRAIN_RULES[q.unit_type];
+
+    const refundGold = rule ? rule.gold * q.count : 0;
+    const refundPop = (rule ? rule.population * q.count : 0) + q.builders;
+
+    await client.query(
+      'UPDATE cities SET gold = gold + $1, population = population + $2 WHERE id = $3',
+      [refundGold, refundPop, q.city_id]
+    );
+
+    await client.query('DELETE FROM training_queue WHERE id = $1', [queueId]);
+
+    await client.query(
+      'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [q.player_id, `Отменён заказ: ${q.unit_type} ×${q.count}`]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, refundGold, refundPop });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка отмены тренировки:', err);
+    res.status(500).json({ error: 'Ошибка отмены тренировки' });
+  } finally {
+    client.release();
+  }
+});
+
 // ============ АДМИН: ВЫДАТЬ РЕСУРСЫ ============
 app.post('/api/admin/resources', authenticateToken, isAdmin, async (req, res) => {
   try {
