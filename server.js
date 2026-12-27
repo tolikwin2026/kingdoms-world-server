@@ -1428,6 +1428,34 @@ setInterval(async () => {
   }
 }, 3600000);
 
+// ============ ЗАВЕРШЕНИЕ ТРЕНИРОВОК (КАЖДЫЕ 5 СЕК) ============
+setInterval(async () => {
+  try {
+    const due = await pool.query(
+      `SELECT q.id, q.city_id, q.unit_type, q.count, q.builders, c.player_id
+       FROM training_queue q
+       JOIN cities c ON c.id = q.city_id
+       WHERE q.ends_at <= NOW()`
+    );
+    for (const q of due.rows) {
+      await pool.query(
+        `INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3)
+         ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3`,
+        [q.city_id, q.unit_type, q.count]
+      );
+      if (q.builders > 0) {
+        await pool.query('UPDATE cities SET population = population + $1 WHERE id = $2',
+          [q.builders, q.city_id]);
+      }
+      await pool.query('DELETE FROM training_queue WHERE id = $1', [q.id]);
+      await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [q.player_id, `Обучен ${q.unit_type} ×${q.count}`]);
+    }
+  } catch (err) {
+    console.error('Ошибка завершения тренировок:', err);
+  }
+}, 5000);
+
 // ============ ЗАВЕРШЕНИЕ СТРОЕК (КАЖДЫЕ 5 СЕК) ============
 setInterval(async () => {
   try {
