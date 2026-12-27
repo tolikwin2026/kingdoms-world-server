@@ -44,6 +44,11 @@ const RACE_BONUSES = {
   orc:       { steel: 1.2 },
 };
 
+// ============ ПРАВИЛА ТРЕНИРОВКИ ЮНИТОВ ============
+const TRAIN_RULES = {
+  merchant: { gold: 1000, population: 100, baseTime: 3600, needed: 100 },
+};
+
 // ============ ЦЕНЫ ЗДАНИЙ ============
 const BUILDING_COSTS = {
   townhall:  { wood: 100, stone: 80, gold: 50 },
