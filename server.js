@@ -1500,7 +1500,7 @@ setInterval(async () => {
         if (b.type === 'goldmine')  gold   += 45 * b.level;
         if (b.type === 'steelmine') steel  += 6  * b.level;
         if (b.type === 'alchemist') science += 5 * b.level;
-        if (b.type === 'house')     popGrowth += 2 * b.level;
+                if (b.type === 'house')     popGrowth += b.level + 1;
       }
 
       const raceBonus = RACE_BONUSES[city.race] || {};
