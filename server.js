@@ -27,8 +27,8 @@ async function recomputeMaxPopulation(cityId) {
       SELECT COALESCE(300 + (MAX(level) - 1) * 100, 300) AS th_pop
       FROM buildings WHERE city_id = $1 AND type = 'townhall'
     ),
-    hs AS (
-      SELECT COALESCE(SUM(100 * level), 0) AS hs_pop
+        hs AS (
+      SELECT COALESCE(SUM(50 * level + 50), 0) AS hs_pop
       FROM buildings WHERE city_id = $1 AND type = 'house' AND build_ends_at IS NULL
     )
     UPDATE cities SET max_population = GREATEST((SELECT th_pop FROM th) + (SELECT hs_pop FROM hs), 300)
