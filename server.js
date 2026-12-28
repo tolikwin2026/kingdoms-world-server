@@ -1563,32 +1563,39 @@ setInterval(async () => {
 // ============ ЗАВЕРШЕНИЕ ТРЕНИРОВОК (КАЖДЫЕ 5 СЕК) ============
 setInterval(async () => {
   try {
-    const due = await pool.query(
-      `SELECT q.id, q.city_id, q.unit_type, q.count, q.builders, q.building_id, c.player_id
+    const rows = await pool.query(
+      `SELECT q.id, q.city_id, q.unit_type, q.count, q.building_id,
+              b.level AS building_level, c.player_id,
+              EXTRACT(EPOCH FROM (q.ends_at - NOW())) AS rem_sec
        FROM training_queue q
-       JOIN cities c ON c.id = q.city_id
-       WHERE q.ends_at <= NOW()`
+       JOIN buildings b ON b.id = q.building_id
+       JOIN cities c ON c.id = q.city_id`
     );
-    for (const q of due.rows) {
-      if (q.building_id) {
+    for (const q of rows.rows) {
+      const rule = TRAIN_RULES[q.unit_type];
+      if (!rule) continue;
+      let step = rule.baseTime;
+      if (rule.levelTimes) {
+        const idx = Math.max(0, Math.min(rule.levelTimes.length - 1, (q.building_level || 1) - 1));
+        step = rule.levelTimes[idx];
+      }
+      const remSec = Number(q.rem_sec);
+      const nextSec = remSec - (q.count - 1) * step;
+      if (nextSec <= 0) {
+        const finished = Math.min(q.count, Math.floor((-nextSec) / step) + 1);
         await pool.query(
           'UPDATE buildings SET trained_count = COALESCE(trained_count, 0) + $1 WHERE id = $2',
-          [q.count, q.building_id]
+          [finished, q.building_id]
         );
-      } else {
-        await pool.query(
-          `INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3)
-           ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3`,
-          [q.city_id, q.unit_type, q.count]
-        );
+        const left = q.count - finished;
+        if (left <= 0) {
+          await pool.query('DELETE FROM training_queue WHERE id = $1', [q.id]);
+        } else {
+          await pool.query('UPDATE training_queue SET count = $1 WHERE id = $2', [left, q.id]);
+        }
+        await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+          [q.player_id, `Обучен ${q.unit_type} ×${finished}`]);
       }
-      if (q.builders > 0) {
-        await pool.query('UPDATE cities SET population = population + $1 WHERE id = $2',
-          [q.builders, q.city_id]);
-      }
-      await pool.query('DELETE FROM training_queue WHERE id = $1', [q.id]);
-      await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
-        [q.player_id, `Обучен ${q.unit_type} ×${q.count}`]);
     }
   } catch (err) {
     console.error('Ошибка завершения тренировок:', err);
