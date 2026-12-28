@@ -46,7 +46,13 @@ const RACE_BONUSES = {
 
 // ============ ПРАВИЛА ТРЕНИРОВКИ ЮНИТОВ ============
 const TRAIN_RULES = {
-  merchant: { gold: 1000, population: 100, baseTime: 3600, needed: 100 },
+  merchant: {
+    gold: 1000,
+    population: 100,
+    needed: 100,
+    baseTime: 3600,
+    levelTimes: [3600, 2400, 1500, 900, 600, 300, 120],
+  },
 };
 
 // ============ ЦЕНЫ ЗДАНИЙ ============
