@@ -285,8 +285,8 @@ async function initDB() {
         LEFT JOIN buildings b ON b.city_id = c.id AND b.type = 'townhall'
         GROUP BY c.id
       ),
-      hs AS (
-        SELECT c.id AS city_id, COALESCE(SUM(100 * b.level), 0) AS hs_pop
+            hs AS (
+        SELECT c.id AS city_id, COALESCE(SUM(50 * b.level + 50), 0) AS hs_pop
         FROM cities c
         LEFT JOIN buildings b ON b.city_id = c.id AND b.type = 'house' AND b.build_ends_at IS NULL
         GROUP BY c.id
