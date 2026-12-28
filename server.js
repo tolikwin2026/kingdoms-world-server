@@ -1055,17 +1055,36 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       const idx = Math.max(0, Math.min(rule.levelTimes.length - 1, levelForTime - 1));
       baseTime = rule.levelTimes[idx];
     }
-    const timeSec = Math.max(1, Math.round(baseTime));
+       const timeSec = Math.max(1, Math.round(baseTime * cnt));
 
-    const qRes = await client.query(
-      `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed, building_id)
-       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, 0, 0, $5)
-       RETURNING id, city_id, unit_type, count,
-                 started_at AT TIME ZONE 'UTC' AS started_at,
-                 ends_at AT TIME ZONE 'UTC' AS ends_at,
-                 builders, needed, building_id`,
-      [city.id, unitType, cnt, timeSec, buildingId || null]
+    const existRes = await client.query(
+      `SELECT id FROM training_queue WHERE building_id = $1 AND unit_type = $2 FOR UPDATE`,
+      [buildingId || 0, unitType]
     );
+    let qRes;
+    if (existRes.rows.length > 0) {
+      qRes = await client.query(
+        `UPDATE training_queue
+         SET count = count + $1,
+             ends_at = GREATEST(ends_at, NOW()) + ($2 || ' seconds')::interval
+         WHERE id = $3
+         RETURNING id, city_id, unit_type, count,
+                   started_at AT TIME ZONE 'UTC' AS started_at,
+                   ends_at AT TIME ZONE 'UTC' AS ends_at,
+                   builders, needed, building_id`,
+        [cnt, timeSec, existRes.rows[0].id]
+      );
+    } else {
+      qRes = await client.query(
+        `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed, building_id)
+         VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, 0, 0, $5)
+         RETURNING id, city_id, unit_type, count,
+                   started_at AT TIME ZONE 'UTC' AS started_at,
+                   ends_at AT TIME ZONE 'UTC' AS ends_at,
+                   builders, needed, building_id`,
+        [city.id, unitType, cnt, timeSec, buildingId || null]
+      );
+    }
 
     await client.query(
       'INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
