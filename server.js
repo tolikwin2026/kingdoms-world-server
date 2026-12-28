@@ -1033,31 +1033,21 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
-    const needed = rule.needed * cnt;
-    let used = (builders === undefined || builders === null)
-      ? Math.min(city.population, needed)
-      : Math.min(Number(builders), needed);
-    if (!Number.isFinite(used)) used = 0;
-    if (used <= 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
-    }
-
-    const totalGold = rule.gold * cnt;
+       const totalGold = rule.gold * cnt;
     const totalPop = rule.population * cnt;
 
     if (city.gold < totalGold) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Не хватает золота' });
     }
-    if (city.population < totalPop + used) {
+    if (city.population < totalPop) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Не хватает населения' });
     }
 
     await client.query(
       'UPDATE cities SET gold = gold - $1, population = population - $2 WHERE id = $3',
-      [totalGold, totalPop + used, city.id]
+      [totalGold, totalPop, city.id]
     );
 
     let baseTime = rule.baseTime;
@@ -1065,16 +1055,16 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       const idx = Math.max(0, Math.min(rule.levelTimes.length - 1, levelForTime - 1));
       baseTime = rule.levelTimes[idx];
     }
-    const timeSec = Math.max(1, Math.round(baseTime * needed / used));
+    const timeSec = Math.max(1, Math.round(baseTime));
 
     const qRes = await client.query(
       `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed, building_id)
-       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, $5, $6, $7)
+       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, 0, 0, $5)
        RETURNING id, city_id, unit_type, count,
                  started_at AT TIME ZONE 'UTC' AS started_at,
                  ends_at AT TIME ZONE 'UTC' AS ends_at,
                  builders, needed, building_id`,
-      [city.id, unitType, cnt, timeSec, used, needed, buildingId || null]
+      [city.id, unitType, cnt, timeSec, buildingId || null]
     );
 
     await client.query(
