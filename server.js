@@ -453,11 +453,11 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     );
     const logRes = await pool.query('SELECT * FROM event_log WHERE player_id = $1 ORDER BY created_at DESC LIMIT 30', [req.user.id]);
     const mapRes = await pool.query('SELECT * FROM map_cells ORDER BY y, x');
-    const trainingRes = await pool.query(
+        const trainingRes = await pool.query(
       `SELECT q.id, q.city_id, q.unit_type, q.count,
               q.started_at AT TIME ZONE 'UTC' AS started_at,
               q.ends_at AT TIME ZONE 'UTC' AS ends_at,
-              q.builders, q.needed
+              q.builders, q.needed, q.building_id
        FROM training_queue q
        WHERE q.city_id IN (SELECT id FROM cities WHERE player_id = $1)
        ORDER BY q.id`,
