@@ -265,11 +265,13 @@ async function initDB() {
       CREATE INDEX IF NOT EXISTS idx_territories_origin
         ON territories(world_id, origin_x, origin_y);
 
-      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_started_at TIMESTAMP DEFAULT NULL;
+            ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_started_at TIMESTAMP DEFAULT NULL;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_ends_at TIMESTAMP DEFAULT NULL;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_builders INTEGER DEFAULT 0;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_needed INTEGER DEFAULT 0;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS upgrade_to_level INTEGER DEFAULT NULL;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS trained_count INTEGER DEFAULT 0;
+      ALTER TABLE training_queue ADD COLUMN IF NOT EXISTS building_id INTEGER DEFAULT NULL;
 
       WITH th AS (
         SELECT c.id AS city_id, COALESCE(300 + (MAX(b.level) - 1) * 100, 300) AS th_pop
