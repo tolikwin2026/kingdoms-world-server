@@ -1782,10 +1782,10 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
 
     const territory = t.rows[0];
 
-    const cells = await pool.query(
+        const cells = await pool.query(
       `SELECT tc.*, b.type AS building_type, b.level AS building_level,
               b.build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
-              b.build_builders, b.build_needed
+              b.build_builders, b.build_needed, b.trained_count
        FROM territory_cells tc
        LEFT JOIN buildings b ON b.id = tc.building_id
        WHERE tc.territory_id = $1
