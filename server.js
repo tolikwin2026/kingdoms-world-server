@@ -772,6 +772,76 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
     // ==== /КУПЕЧЕСКОЕ УЧИЛИЩЕ ====
 
+        // ==== ЖИЛИЩЕ (уровни 2..7) ====
+    if (bType === 'house') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+
+      const goldCosts = [500, 1000, 1500, 2250, 3000, 4500];
+      const woodCosts = [1500, 3000, 6000, 15000, 40000, 60000];
+      const stoneCosts = [650, 1300, 2600, 5000, 12500, 20000];
+      const steelCosts = [0, 0, 0, 0, 2000, 3000];
+      const crystalCosts = [0, 0, 0, 0, 10, 20];
+      const timeHours = [1, 4, 8, 16, 32, 48];
+      const needBuilders = [100, 150, 200, 250, 300, 350][idx];
+
+      const costGold = goldCosts[idx];
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costSteel > 0 && (city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, wood = wood - $2, stone = stone - $3, steel = GREATEST(COALESCE(steel,0) - $4, 0) WHERE id = $5',
+        [costGold, costWood, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, needBuilders)
+        : Math.min(Number(buildersUsed), needBuilders);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * needBuilders / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, needBuilders, newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Жилище до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ЖИЛИЩЕ ====
+
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
     for (const [resName, val] of Object.entries(base)) {
