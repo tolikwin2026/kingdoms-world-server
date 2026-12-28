@@ -978,27 +978,13 @@ app.post('/api/recruit', authenticateToken, async (req, res) => {
 app.post('/api/train', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
-    const { unitType, count, builders } = req.body;
+    const { unitType, count, builders, buildingId } = req.body;
     const rule = TRAIN_RULES[unitType];
     if (!rule) return res.status(400).json({ error: 'Неизвестный тип юнита' });
 
     const cnt = Math.floor(Number(count));
     if (!Number.isFinite(cnt) || cnt < 1 || cnt > 100) {
       return res.status(400).json({ error: 'Количество от 1 до 100' });
-    }
-
-    const requiredBuilding = { merchant: 'merchant_school' }[unitType];
-    if (requiredBuilding) {
-      const bRes = await pool.query(
-        `SELECT b.id FROM buildings b
-         JOIN cities c ON c.id = b.city_id
-         WHERE c.player_id = $1 AND b.type = $2 AND b.level > 0
-         LIMIT 1`,
-        [req.user.id, requiredBuilding]
-      );
-      if (bRes.rows.length === 0) {
-        return res.status(400).json({ error: 'Нужно соответствующее здание' });
-      }
     }
 
     await client.query('BEGIN');
@@ -1010,27 +996,35 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Город не найден' });
     }
 
+    let levelForTime = 1;
+
     if (unitType === 'merchant') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
       const schoolRes = await client.query(
-        `SELECT b.level FROM buildings b
+        `SELECT b.id, b.level, b.trained_count
+         FROM buildings b
          JOIN cities c ON c.id = b.city_id
-         WHERE c.player_id = $1 AND b.type = 'merchant_school' AND b.level > 0
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'merchant_school' AND b.level > 0
          LIMIT 1`,
-        [req.user.id]
+        [req.user.id, buildingId]
       );
       if (schoolRes.rows.length === 0) {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Нужно Купеческое училище' });
       }
-      const limit = schoolRes.rows[0].level;
-      const prepRes = await client.query(
-        `SELECT COALESCE(count, 0) AS cnt FROM armies WHERE city_id = $1 AND unit_type = 'merchant'`,
-        [city.id]
-      );
-      const prepared = Number(prepRes.rows[0]?.cnt || 0);
+      const sch = schoolRes.rows[0];
+      const limit = sch.level;
+      levelForTime = sch.level;
+      const prepared = Number(sch.trained_count || 0);
+
       const queueRes = await client.query(
-        `SELECT COALESCE(SUM(count), 0) AS cnt FROM training_queue WHERE city_id = $1 AND unit_type = 'merchant'`,
-        [city.id]
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'merchant'`,
+        [buildingId]
       );
       const inQueue = Number(queueRes.rows[0]?.cnt || 0);
       if (prepared + inQueue + cnt > limit) {
@@ -1066,16 +1060,21 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       [totalGold, totalPop + used, city.id]
     );
 
-    const timeSec = Math.max(1, Math.round(rule.baseTime * needed / used));
+    let baseTime = rule.baseTime;
+    if (rule.levelTimes) {
+      const idx = Math.max(0, Math.min(rule.levelTimes.length - 1, levelForTime - 1));
+      baseTime = rule.levelTimes[idx];
+    }
+    const timeSec = Math.max(1, Math.round(baseTime * needed / used));
 
     const qRes = await client.query(
-      `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed)
-       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, $5, $6)
+      `INSERT INTO training_queue (city_id, unit_type, count, started_at, ends_at, builders, needed, building_id)
+       VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' seconds')::interval, $5, $6, $7)
        RETURNING id, city_id, unit_type, count,
                  started_at AT TIME ZONE 'UTC' AS started_at,
                  ends_at AT TIME ZONE 'UTC' AS ends_at,
-                 builders, needed`,
-      [city.id, unitType, cnt, timeSec, used, needed]
+                 builders, needed, building_id`,
+      [city.id, unitType, cnt, timeSec, used, needed, buildingId || null]
     );
 
     await client.query(
