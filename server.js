@@ -437,11 +437,11 @@ app.get('/api/state', authenticateToken, async (req, res) => {
     const cityRes = await pool.query('SELECT * FROM cities WHERE player_id = $1 ORDER BY id ASC LIMIT 1', [req.user.id]);
     const city = cityRes.rows[0];
 
-    const buildingsRes = await pool.query(
+        const buildingsRes = await pool.query(
       `SELECT id, city_id, type, level, grid_x, grid_y,
               build_started_at AT TIME ZONE 'UTC' AS build_started_at,
               build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
-              build_builders, build_needed
+              build_builders, build_needed, trained_count
        FROM buildings
        WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)
        ORDER BY id`,
