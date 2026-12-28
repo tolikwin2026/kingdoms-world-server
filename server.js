@@ -1555,17 +1555,24 @@ setInterval(async () => {
 setInterval(async () => {
   try {
     const due = await pool.query(
-      `SELECT q.id, q.city_id, q.unit_type, q.count, q.builders, c.player_id
+      `SELECT q.id, q.city_id, q.unit_type, q.count, q.builders, q.building_id, c.player_id
        FROM training_queue q
        JOIN cities c ON c.id = q.city_id
        WHERE q.ends_at <= NOW()`
     );
     for (const q of due.rows) {
-      await pool.query(
-        `INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3)
-         ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3`,
-        [q.city_id, q.unit_type, q.count]
-      );
+      if (q.building_id) {
+        await pool.query(
+          'UPDATE buildings SET trained_count = COALESCE(trained_count, 0) + $1 WHERE id = $2',
+          [q.count, q.building_id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3)
+           ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3`,
+          [q.city_id, q.unit_type, q.count]
+        );
+      }
       if (q.builders > 0) {
         await pool.query('UPDATE cities SET population = population + $1 WHERE id = $2',
           [q.builders, q.city_id]);
