@@ -1041,8 +1041,11 @@ app.post('/api/demolish', authenticateToken, async (req, res) => {
     const building = buildingRes.rows[0];
     if (building.type === 'townhall') return res.status(400).json({ error: 'Ратушу снести нельзя' });
 
-    await pool.query('UPDATE territory_cells SET building_id = NULL WHERE building_id = $1', [building.id]);
+        await pool.query('UPDATE territory_cells SET building_id = NULL WHERE building_id = $1', [building.id]);
     await pool.query('DELETE FROM buildings WHERE id = $1', [building.id]);
+    if (building.type === 'warehouse' || building.type === 'townhall') {
+      await recomputeStorageLimit(building.city_id);
+    }
     await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
       [req.user.id, `Снесено здание: ${building.type}`]);
 
