@@ -1902,6 +1902,35 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ЭТАЛОН РАСКЛАДКИ ГОРОДА ============
+app.get('/api/layout', async (req, res) => {
+  try {
+    const r = await pool.query('SELECT data FROM game_layout WHERE id = 1');
+    res.json({ layout: r.rows[0]?.data || null });
+  } catch (err) {
+    console.error('Ошибка получения эталона:', err);
+    res.status(500).json({ error: 'Ошибка получения эталона' });
+  }
+});
+
+app.post('/api/layout', authenticateToken, isAdmin, async (req, res) => {
+  try {
+    const { data } = req.body;
+    if (!data || typeof data !== 'object') {
+      return res.status(400).json({ error: 'Нет данных' });
+    }
+    await pool.query(
+      `INSERT INTO game_layout (id, data, updated_at) VALUES (1, $1, NOW())
+       ON CONFLICT (id) DO UPDATE SET data = $1, updated_at = NOW()`,
+      [JSON.stringify(data)]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Ошибка сохранения эталона:', err);
+    res.status(500).json({ error: 'Ошибка сохранения эталона' });
+  }
+});
+
 // ============ ЗАПУСК СЕРВЕРА ============
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
