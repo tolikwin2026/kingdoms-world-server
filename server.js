@@ -277,7 +277,13 @@ async function initDB() {
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS build_needed INTEGER DEFAULT 0;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS upgrade_to_level INTEGER DEFAULT NULL;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS trained_count INTEGER DEFAULT 0;
-      ALTER TABLE training_queue ADD COLUMN IF NOT EXISTS building_id INTEGER DEFAULT NULL;
+            ALTER TABLE training_queue ADD COLUMN IF NOT EXISTS building_id INTEGER DEFAULT NULL;
+
+      CREATE TABLE IF NOT EXISTS game_layout (
+        id INTEGER PRIMARY KEY,
+        data JSONB,
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
 
       WITH th AS (
         SELECT c.id AS city_id, COALESCE(300 + (MAX(b.level) - 1) * 100, 300) AS th_pop
