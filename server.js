@@ -20,6 +20,25 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
 });
+async function recomputeStorageLimit(cityId) {
+  const res = await pool.query(`
+    SELECT
+      COALESCE(SUM(CASE b.level
+        WHEN 1 THEN 20000 WHEN 2 THEN 40000 WHEN 3 THEN 60000
+        WHEN 4 THEN 80000 WHEN 5 THEN 120000 WHEN 6 THEN 200000
+        WHEN 7 THEN 300000 ELSE 20000 END)
+        FILTER (WHERE b.type = 'warehouse' AND b.build_ends_at IS NULL), 0) AS wh_sum,
+      COUNT(*) FILTER (WHERE b.type = 'warehouse' AND b.build_ends_at IS NULL) AS wh_cnt,
+      COALESCE(MAX(CASE WHEN b.type = 'townhall' THEN b.level END), 1) AS th_lvl
+    FROM buildings b WHERE b.city_id = $1
+  `, [cityId]);
+  const row = res.rows[0];
+  const whCnt = Number(row.wh_cnt);
+  const whSum = Number(row.wh_sum);
+  const thLvl = Number(row.th_lvl) || 1;
+  const newLimit = whCnt > 0 ? whSum : (10000 + (thLvl - 1) * 2000);
+  await pool.query('UPDATE cities SET storage_limit = $1 WHERE id = $2', [newLimit, cityId]);
+}
 
 async function recomputeMaxPopulation(cityId) {
   await pool.query(`
