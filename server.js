@@ -1787,23 +1787,20 @@ setInterval(async () => {
         [b.id]
       );
 
-      if (b.upgrade_to_level) {
+            if (b.upgrade_to_level) {
         const lvl = b.upgrade_to_level;
         if (b.type === 'townhall') {
-          const newStorage = 10000 + (lvl - 1) * 2000;
-          await pool.query(
-            'UPDATE cities SET level = $1, storage_limit = GREATEST(storage_limit, $2) WHERE id = $3',
-            [lvl, newStorage, b.city_id]
-          );
+          await pool.query('UPDATE cities SET level = $1 WHERE id = $2', [lvl, b.city_id]);
           await recomputeMaxPopulation(b.city_id);
+          await recomputeStorageLimit(b.city_id);
         } else if (b.type === 'house') {
           await recomputeMaxPopulation(b.city_id);
         } else if (b.type === 'warehouse') {
-          const newStorage = Math.floor(10000 * (2 + 0.5 * (lvl - 1)));
-          await pool.query('UPDATE cities SET storage_limit = GREATEST(storage_limit, $1) WHERE id = $2', [newStorage, b.city_id]);
+          await recomputeStorageLimit(b.city_id);
         }
       } else {
         await recomputeMaxPopulation(b.city_id);
+        if (b.type === 'warehouse' || b.type === 'townhall') await recomputeStorageLimit(b.city_id);
       }
       await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
         [b.player_id, b.upgrade_to_level
