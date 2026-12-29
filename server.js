@@ -343,6 +343,12 @@ async function initDB() {
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_cities_player_unique ON cities(player_id);
     `);
+    try {
+      const allCities = await pool.query('SELECT id FROM cities');
+      for (const c of allCities.rows) {
+        await recomputeStorageLimit(c.id);
+      }
+    } catch (e) { console.error('storage migration:', e); }
 
     console.log('База данных инициализирована');
   } catch (err) {
