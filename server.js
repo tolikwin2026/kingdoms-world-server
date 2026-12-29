@@ -987,13 +987,10 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     } else {
       await client.query('UPDATE buildings SET level = $1 WHERE id = $2', [newLevel, building.id]);
 
-      if (bType === 'townhall') {
-        const newStorage = 10000 + (newLevel - 1) * 2000;
-        await client.query(
-          'UPDATE cities SET level = $1, storage_limit = GREATEST(storage_limit, $2) WHERE id = $3',
-          [newLevel, newStorage, city.id]
-        );
+            if (bType === 'townhall') {
+        await client.query('UPDATE cities SET level = $1 WHERE id = $2', [newLevel, city.id]);
         await recomputeMaxPopulation(city.id);
+        await recomputeStorageLimit(city.id);
       }
       if (bType === 'house') await recomputeMaxPopulation(city.id);
       if (bType === 'warehouse') {
