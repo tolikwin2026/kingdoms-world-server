@@ -72,6 +72,13 @@ const TRAIN_RULES = {
     baseTime: 3600,
     levelTimes: [3600, 2400, 1500, 900, 600, 300, 120],
   },
+  scout: {
+    gold: 50,
+    population: 5,
+    needed: 0,
+    baseTime: 420,
+    levelTimes: [420, 360, 300, 240, 180, 120, 60],
+  },
 };
 
 // ============ ЦЕНЫ ЗДАНИЙ ============
@@ -1497,7 +1504,54 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     // ==== /МАГИЧЕСКИЙ БАСТИОН ====
 
     // ==== ХРАМ (уровни 2..7) ====
-    if (bType === 'temple') {
+        // ==== ДОМ РАЗВЕДЧИКОВ (уровни 2..7) ====
+    if (bType === 'scout_house') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const goldCosts = [1000, 2000, 5000, 7000, 10000, 20000];
+      const stoneCosts = [1500, 5000, 15000, 30000, 50000, 80000];
+      const steelCosts = [0, 500, 1000, 2000, 3000, 5000];
+      const crystalCosts = [0, 0, 0, 0, 25, 50];
+      const timeSecs = [4, 8, 16, 24, 48, 72].map(h => h * 3600);
+      const builderNums = [250, 300, 350, 400, 500, 600];
+      const costGold = goldCosts[idx], costStone = stoneCosts[idx], costSteel = steelCosts[idx], costCrystals = crystalCosts[idx];
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if ((city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, stone = stone - $2, steel = GREATEST(COALESCE(steel,0) - $3, 0) WHERE id = $4',
+        [costGold, costStone, costSteel, city.id]
+      );
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' }); }
+      const timeSec = Math.max(1, Math.round(timeSecs[idx] * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+      await client.query(
+        `UPDATE buildings SET build_started_at = NOW(), build_ends_at = NOW() + ($1 || ' seconds')::interval,
+         build_builders = $2, build_needed = $3, upgrade_to_level = $4 WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Дом разведчиков до ур. ${newLevel}`]);
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ДОМ РАЗВЕДЧИКОВ ====
+
+if (bType === 'temple') {
       const newLevel = building.level + 1;
       if (newLevel > 7) {
         await client.query('ROLLBACK');
@@ -1888,6 +1942,42 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       if (prepared + inQueue + cnt > limit) {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: `Лимит купцов: ${limit} (уровень училища). Подготовлено: ${prepared}, в очереди: ${inQueue}` });
+      }
+    }
+
+    if (unitType === 'scout') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const scoutHouseRes = await client.query(
+        `SELECT b.id, b.level, b.trained_count
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'scout_house' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (scoutHouseRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужен Дом разведчиков' });
+      }
+      const sch = scoutHouseRes.rows[0];
+      const limits = [10, 15, 20, 25, 30, 40, 50];
+      const limit = limits[Math.max(0, Math.min(6, Number(sch.level) - 1))];
+      levelForTime = sch.level;
+      const prepared = Number(sch.trained_count || 0);
+
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'scout'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (prepared + inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Лимит разведчиков: ${limit} (уровень Дома разведчиков). Подготовлено: ${prepared}, в очереди: ${inQueue}` });
       }
     }
 
