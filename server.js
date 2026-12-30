@@ -297,6 +297,7 @@ async function initDB() {
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS upgrade_to_level INTEGER DEFAULT NULL;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS trained_count INTEGER DEFAULT 0;
             ALTER TABLE training_queue ADD COLUMN IF NOT EXISTS building_id INTEGER DEFAULT NULL;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS scientists INTEGER DEFAULT 0;
 
       CREATE TABLE IF NOT EXISTS game_layout (
         id INTEGER PRIMARY KEY,
@@ -349,6 +350,15 @@ async function initDB() {
         await recomputeStorageLimit(c.id);
       }
     } catch (e) { console.error('storage migration:', e); }
+
+    try {
+      await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMP DEFAULT NOW())`);
+      const m = await pool.query("SELECT 1 FROM schema_migrations WHERE name = 'alchemist_scientists_v1'");
+      if (m.rows.length === 0) {
+        await pool.query("UPDATE buildings SET scientists = 15 * level WHERE type = 'alchemist' AND (scientists IS NULL OR scientists = 0)");
+        await pool.query("INSERT INTO schema_migrations (name) VALUES ('alchemist_scientists_v1')");
+      }
+    } catch (e) { console.error('migration:', e); }
 
     console.log('База данных инициализирована');
   } catch (err) {
@@ -472,7 +482,7 @@ app.get('/api/state', authenticateToken, async (req, res) => {
       `SELECT id, city_id, type, level, grid_x, grid_y,
               build_started_at AT TIME ZONE 'UTC' AS build_started_at,
               build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
-              build_builders, build_needed, trained_count
+              build_builders, build_needed, trained_count, scientists
        FROM buildings
        WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)
        ORDER BY id`,
@@ -621,6 +631,17 @@ app.post('/api/build', authenticateToken, async (req, res) => {
       await client.query(`UPDATE cities SET ${resource} = ${resource} - $1 WHERE id = $2`, [val, city.id]);
     }
 
+    let initialScientists = 0;
+    if (type === 'alchemist') {
+      initialScientists = 15;
+      if (city.population < initialScientists) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не хватает населения для учёных' });
+      }
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [initialScientists, city.id]);
+      city.population -= initialScientists;
+    }
+
     const instantMode = req.body.instant === true && req.user.role === 'admin';
     const need = rules.builders;
     let used = 0;
@@ -641,18 +662,18 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     let newBuilding;
     if (instantMode) {
       newBuilding = await client.query(
-        `INSERT INTO buildings (city_id, type, level, grid_x, grid_y, build_started_at, build_ends_at, build_builders, build_needed)
-         VALUES ($1, $2, 1, $3, $4, NULL, NULL, 0, 0)
+        `INSERT INTO buildings (city_id, type, level, grid_x, grid_y, build_started_at, build_ends_at, build_builders, build_needed, scientists)
+         VALUES ($1, $2, 1, $3, $4, NULL, NULL, 0, 0, $5)
          RETURNING *`,
-        [city.id, type, gridX ?? null, gridY ?? null]
+        [city.id, type, gridX ?? null, gridY ?? null, initialScientists]
       );
     } else {
       newBuilding = await client.query(
         `INSERT INTO buildings (city_id, type, level, grid_x, grid_y,
-          build_started_at, build_ends_at, build_builders, build_needed)
-         VALUES ($1, $2, 1, $3, $4, NOW(), NOW() + ($5 || ' seconds')::interval, $6, $7)
+          build_started_at, build_ends_at, build_builders, build_needed, scientists)
+         VALUES ($1, $2, 1, $3, $4, NOW(), NOW() + ($5 || ' seconds')::interval, $6, $7, $8)
          RETURNING *`,
-        [city.id, type, gridX ?? null, gridY ?? null, timeSec, used, need]
+        [city.id, type, gridX ?? null, gridY ?? null, timeSec, used, need, initialScientists]
       );
       await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
     }
@@ -940,6 +961,77 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /СКЛАД ====
+
+    // ==== ЛАБОРАТОРИЯ АЛХИМИКА (уровни 2..7) ====
+    if (bType === 'alchemist') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const woodCosts = [500, 1000, 2500, 6000, 15000, 35000];
+      const stoneCosts = [800, 1600, 4000, 10000, 25000, 60000];
+      const crystalCosts = [0, 0, 0, 0, 40, 60];
+      const timeHours = [1, 2, 5, 12, 28, 64];
+      const builderNums = [200, 250, 300, 350, 400, 500];
+
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET wood = wood - $1, stone = stone - $2 WHERE id = $3',
+        [costWood, costStone, city.id]
+      );
+
+      const curSci = building.scientists || 0;
+      const newSci = 15 * newLevel;
+      const extraSci = Math.max(0, newSci - curSci);
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population - extraSci, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population - extraSci) used = Math.max(0, city.population - extraSci);
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+      if (city.population < used + extraSci) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не хватает населения' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Лаборатория алхимика до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ЛАБОРАТОРИЯ АЛХИМИКА ====
 
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
@@ -1522,7 +1614,7 @@ app.post('/api/admin/finish-building', authenticateToken, isAdmin, async (req, r
     await client.query('BEGIN');
 
     const bRes = await client.query(
-      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, c.player_id
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, b.scientists, c.player_id
        FROM buildings b
        JOIN cities c ON c.id = b.city_id
        WHERE b.id = $1 AND b.build_ends_at IS NOT NULL
@@ -1540,6 +1632,15 @@ app.post('/api/admin/finish-building', authenticateToken, isAdmin, async (req, r
     }
     if (b.upgrade_to_level) {
       await client.query('UPDATE buildings SET level = $1 WHERE id = $2', [b.upgrade_to_level, b.id]);
+      if (b.type === 'alchemist') {
+        const newSci = 15 * b.upgrade_to_level;
+        const curSci = b.scientists || 0;
+        const diff = Math.max(0, newSci - curSci);
+        await client.query('UPDATE buildings SET scientists = $1 WHERE id = $2', [newSci, b.id]);
+        if (diff > 0) {
+          await client.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
+        }
+      }
     }
     await client.query(
       'UPDATE buildings SET build_started_at = NULL, build_ends_at = NULL, build_builders = 0, build_needed = 0, upgrade_to_level = NULL WHERE id = $1',
@@ -1567,7 +1668,7 @@ app.post('/api/admin/finish-building', authenticateToken, isAdmin, async (req, r
 app.post('/api/admin/finish-buildings', authenticateToken, isAdmin, async (req, res) => {
   try {
     const due = await pool.query(
-      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, c.player_id
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, b.scientists, c.player_id
        FROM buildings b
        JOIN cities c ON c.id = b.city_id
        WHERE b.build_ends_at IS NOT NULL AND c.player_id = $1`,
@@ -1580,6 +1681,15 @@ app.post('/api/admin/finish-buildings', authenticateToken, isAdmin, async (req, 
       }
       if (b.upgrade_to_level) {
         await pool.query('UPDATE buildings SET level = $1 WHERE id = $2', [b.upgrade_to_level, b.id]);
+        if (b.type === 'alchemist') {
+          const newSci = 15 * b.upgrade_to_level;
+          const curSci = b.scientists || 0;
+          const diff = Math.max(0, newSci - curSci);
+          await pool.query('UPDATE buildings SET scientists = $1 WHERE id = $2', [newSci, b.id]);
+          if (diff > 0) {
+            await pool.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
+          }
+        }
       }
       await pool.query(
         'UPDATE buildings SET build_started_at = NULL, build_ends_at = NULL, build_builders = 0, build_needed = 0, upgrade_to_level = NULL WHERE id = $1',
@@ -1668,7 +1778,7 @@ setInterval(async () => {
         if (b.type === 'farm')      food   += 14 * b.level;
         if (b.type === 'goldmine')  gold   += 45 * b.level;
         if (b.type === 'steelmine') steel  += 6  * b.level;
-        if (b.type === 'alchemist') science += 5 * b.level;
+        if (b.type === 'alchemist') science += Math.floor((b.scientists || 0) / 3);
                 if (b.type === 'house')     popGrowth += b.level + 1;
       }
 
@@ -1775,7 +1885,7 @@ setInterval(async () => {
 setInterval(async () => {
   try {
     const due = await pool.query(
-      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, c.player_id
+      `SELECT b.id, b.city_id, b.type, b.level, b.build_builders, b.upgrade_to_level, b.scientists, c.player_id
        FROM buildings b
        JOIN cities c ON c.id = b.city_id
        WHERE b.build_ends_at IS NOT NULL AND b.build_ends_at <= NOW()`
@@ -1803,6 +1913,14 @@ setInterval(async () => {
           await recomputeMaxPopulation(b.city_id);
         } else if (b.type === 'warehouse') {
           await recomputeStorageLimit(b.city_id);
+        } else if (b.type === 'alchemist') {
+          const newSci = 15 * lvl;
+          const curSci = b.scientists || 0;
+          const diff = Math.max(0, newSci - curSci);
+          await pool.query('UPDATE buildings SET scientists = $1 WHERE id = $2', [newSci, b.id]);
+          if (diff > 0) {
+            await pool.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
+          }
         }
       } else {
         await recomputeMaxPopulation(b.city_id);
@@ -1989,6 +2107,59 @@ app.get('/api/territory', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Ошибка получения территории:', err);
     res.status(500).json({ error: 'Ошибка получения территории' });
+  }
+});
+
+// ============ УЧЁНЫЕ АЛХИМИКА: ИЗМЕНИТЬ КОЛИЧЕСТВО ============
+app.post('/api/alchemist/scientists', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { buildingId, scientists } = req.body;
+    const newSci = Math.floor(Number(scientists));
+    if (!Number.isFinite(newSci) || newSci < 0) {
+      return res.status(400).json({ error: 'Неверное значение' });
+    }
+    await client.query('BEGIN');
+    const bRes = await client.query(
+      `SELECT b.id, b.city_id, b.level, b.scientists
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND c.player_id = $2 AND b.type = 'alchemist'
+       FOR UPDATE OF b`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Не найдено' });
+    }
+    const b = bRes.rows[0];
+    const maxSci = 15 * b.level;
+    if (newSci > maxSci) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Слишком много учёных' });
+    }
+    const curSci = b.scientists || 0;
+    const diff = curSci - newSci;
+    if (diff < 0) {
+      const cityRes = await client.query('SELECT population FROM cities WHERE id = $1', [b.city_id]);
+      if (cityRes.rows[0].population < -diff) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не хватает населения' });
+      }
+    }
+    await client.query(
+      'UPDATE cities SET population = GREATEST(COALESCE(population,0) + $1, 0) WHERE id = $2',
+      [diff, b.city_id]
+    );
+    await client.query('UPDATE buildings SET scientists = $1 WHERE id = $2', [newSci, buildingId]);
+    await client.query('COMMIT');
+    res.json({ success: true, scientists: newSci });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка установки учёных:', err);
+    res.status(500).json({ error: 'Ошибка установки учёных' });
+  } finally {
+    client.release();
   }
 });
 
