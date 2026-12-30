@@ -374,6 +374,12 @@ async function initDB() {
         await pool.query("UPDATE buildings SET workers = 10 * level WHERE type = 'quarry' AND (workers IS NULL OR workers = 0)");
         await pool.query("INSERT INTO schema_migrations (name) VALUES ('quarry_workers_v1')");
       }
+
+      const m4 = await pool.query("SELECT 1 FROM schema_migrations WHERE name = 'goldmine_workers_v1'");
+      if (m4.rows.length === 0) {
+        await pool.query("UPDATE buildings SET workers = 10 * level WHERE type = 'goldmine' AND (workers IS NULL OR workers = 0)");
+        await pool.query("INSERT INTO schema_migrations (name) VALUES ('goldmine_workers_v1')");
+      }
     } catch (e) { console.error('migration:', e); }
 
     console.log('База данных инициализирована');
@@ -661,7 +667,7 @@ app.post('/api/build', authenticateToken, async (req, res) => {
     }
 
     let initialWorkers = 0;
-    if (type === 'sawmill' || type === 'quarry') {
+    if (type === 'sawmill' || type === 'quarry' || type === 'goldmine') {
       initialWorkers = 10;
       if (city.population < initialWorkers) {
         await client.query('ROLLBACK');
@@ -1093,6 +1099,54 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /КАРЬЕР ====
+
+    // ==== ЗОЛОТАЯ ШАХТА (уровни 2..7) ====
+    if (bType === 'goldmine') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const woodCosts = [700, 1400, 2800, 5600, 11200, 22400];
+      const stoneCosts = [300, 600, 1200, 2400, 4800, 9600];
+      const timeHours = [1, 2, 4, 8, 16, 32];
+      const builderNums = [100, 150, 200, 250, 300, 400];
+
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      await client.query('UPDATE cities SET wood = wood - $1, stone = stone - $2 WHERE id = $3', [costWood, costStone, city.id]);
+
+      const curWorkers = building.workers || 0;
+      const newWorkers = 10 * newLevel;
+      const extraWorkers = Math.max(0, newWorkers - curWorkers);
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population - extraWorkers, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population - extraWorkers) used = Math.max(0, city.population - extraWorkers);
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+      if (city.population < used + extraWorkers) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не хватает населения' });
+      }
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+      await client.query(
+        `UPDATE buildings SET build_started_at = NOW(), build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2, build_needed = $3, upgrade_to_level = $4 WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Золотая шахта до ур. ${newLevel}`]);
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ЗОЛОТАЯ ШАХТА ====
 
     // ==== ХРАМ (уровни 2..7) ====
     if (bType === 'temple') {
@@ -1836,7 +1890,7 @@ app.post('/api/admin/finish-building', authenticateToken, isAdmin, async (req, r
           await client.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
         }
       }
-      if (b.type === 'sawmill' || b.type === 'quarry') {
+      if (b.type === 'sawmill' || b.type === 'quarry' || b.type === 'goldmine') {
         const newWk = 10 * b.upgrade_to_level;
         const curWk = b.workers || 0;
         const diff = Math.max(0, newWk - curWk);
@@ -1892,7 +1946,7 @@ app.post('/api/admin/finish-buildings', authenticateToken, isAdmin, async (req, 
             await pool.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
           }
         }
-        if (b.type === 'sawmill' || b.type === 'quarry') {
+        if (b.type === 'sawmill' || b.type === 'quarry' || b.type === 'goldmine') {
           const newWk = 10 * b.upgrade_to_level;
           const curWk = b.workers || 0;
           const diff = Math.max(0, newWk - curWk);
@@ -2091,7 +2145,12 @@ setInterval(async () => {
           if (maxSW > 0 && sw > 0) stone += Math.floor(baseSW * (sw / maxSW));
         }
         if (b.type === 'farm')      food   += 14 * b.level;
-        if (b.type === 'goldmine')  gold   += 45 * b.level;
+        if (b.type === 'goldmine') {
+          const sw = b.workers || 0;
+          const maxSW = 10 * b.level;
+          const baseSW = 45 + 9 * (b.level - 1);
+          if (maxSW > 0 && sw > 0) gold += Math.floor(baseSW * (sw / maxSW));
+        }
         if (b.type === 'steelmine') steel  += 6  * b.level;
         if (b.type === 'alchemist') science += Math.floor((b.scientists || 0) / 3);
                 if (b.type === 'house')     popGrowth += b.level + 1;
@@ -2236,7 +2295,7 @@ setInterval(async () => {
           if (diff > 0) {
             await pool.query('UPDATE cities SET population = GREATEST(COALESCE(population,0) - $1, 0) WHERE id = $2', [diff, b.city_id]);
           }
-        } else if (b.type === 'sawmill' || b.type === 'quarry') {
+        } else if (b.type === 'sawmill' || b.type === 'quarry' || b.type === 'goldmine') {
           const newWk = 10 * lvl;
           const curWk = b.workers || 0;
           const diff = Math.max(0, newWk - curWk);
@@ -2520,7 +2579,7 @@ app.post('/api/sawmill/workers', authenticateToken, async (req, res) => {
     const bRes = await client.query(
       `SELECT b.id, b.city_id, b.level, b.workers FROM buildings b
        JOIN cities c ON c.id = b.city_id
-       WHERE b.id = $1 AND c.player_id = $2 AND b.type IN ('sawmill', 'quarry') FOR UPDATE OF b`,
+       WHERE b.id = $1 AND c.player_id = $2 AND b.type IN ('sawmill', 'quarry', 'goldmine') FOR UPDATE OF b`,
       [buildingId, req.user.id]
     );
     if (bRes.rows.length === 0) {
