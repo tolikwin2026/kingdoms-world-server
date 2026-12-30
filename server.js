@@ -298,6 +298,9 @@ async function initDB() {
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS trained_count INTEGER DEFAULT 0;
             ALTER TABLE training_queue ADD COLUMN IF NOT EXISTS building_id INTEGER DEFAULT NULL;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS scientists INTEGER DEFAULT 0;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS resurrect_ends_at TIMESTAMP DEFAULT NULL;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS resurrect_units JSONB DEFAULT NULL;
+      ALTER TABLE armies ADD COLUMN IF NOT EXISTS fallen_count INTEGER DEFAULT 0;
 
       CREATE TABLE IF NOT EXISTS game_layout (
         id INTEGER PRIMARY KEY,
@@ -482,7 +485,9 @@ app.get('/api/state', authenticateToken, async (req, res) => {
       `SELECT id, city_id, type, level, grid_x, grid_y,
               build_started_at AT TIME ZONE 'UTC' AS build_started_at,
               build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
-              build_builders, build_needed, trained_count, scientists
+              build_builders, build_needed, trained_count, scientists,
+              resurrect_ends_at AT TIME ZONE 'UTC' AS resurrect_ends_at,
+              resurrect_units
        FROM buildings
        WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)
        ORDER BY id`,
@@ -961,6 +966,69 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /СКЛАД ====
+
+    // ==== ХРАМ (уровни 2..7) ====
+    if (bType === 'temple') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const woodCosts = [1000, 2000, 4000, 8000, 16000, 32000];
+      const stoneCosts = [3000, 6000, 12000, 24000, 48000, 96000];
+      const crystalCosts = [0, 0, 0, 0, 40, 60];
+      const timeHours = [4, 8, 16, 24, 36, 48];
+      const builderNums = [200, 250, 300, 350, 400, 500];
+
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET wood = wood - $1, stone = stone - $2 WHERE id = $3',
+        [costWood, costStone, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Храм до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ХРАМ ====
 
     // ==== ЛАБОРАТОРИЯ АЛХИМИКА (уровни 2..7) ====
     if (bType === 'alchemist') {
@@ -1751,7 +1819,103 @@ app.post('/api/shelter/move', authenticateToken, async (req, res) => {
   }
 });
 
+// ============ ХРАМ: ВОСКРЕШЕНИЕ ВОЙСК ============
+app.post('/api/temple/resurrect', authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { buildingId } = req.body;
+    if (!buildingId) return res.status(400).json({ error: 'Не указано здание' });
+
+    await client.query('BEGIN');
+
+    const bRes = await client.query(
+      `SELECT b.id, b.city_id, b.type, b.level, b.resurrect_ends_at, b.resurrect_units,
+              c.player_id, c.gold, c.food, c.population, c.max_population
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND b.type = 'temple' AND c.player_id = $2
+       FOR UPDATE OF b`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Храм не найден' });
+    }
+    const b = bRes.rows[0];
+
+    if (b.resurrect_ends_at && new Date(b.resurrect_ends_at) > new Date()) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Здание занято воскрешением войск' });
+    }
+
+    const pct = [30, 33, 37, 40, 43, 47, 50][Math.max(0, Math.min(6, b.level - 1))] || 30;
+
+    const armyRes = await client.query(
+      `SELECT unit_type, COALESCE(fallen_count, 0) AS fallen_count
+       FROM armies
+       WHERE city_id = $1 AND COALESCE(fallen_count, 0) > 0`,
+      [b.city_id]
+    );
+    if (armyRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Нет погибших воинов' });
+    }
+
+    const toResurrect = {};
+    let totalCount = 0;
+    for (const row of armyRes.rows) {
+      const fallen = Number(row.fallen_count);
+      const n = Math.max(1, Math.floor(fallen * pct / 100));
+      toResurrect[row.unit_type] = n;
+      totalCount += n;
+    }
+
+    const costGold = totalCount * 2;
+    const costFood = totalCount * 1;
+    if (b.gold < costGold) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает золота' });
+    }
+    if (b.food < costFood) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает еды' });
+    }
+
+    const timeSec = totalCount * 6;
+    await client.query(
+      'UPDATE cities SET gold = gold - $1, food = food - $2 WHERE id = $3',
+      [costGold, costFood, b.city_id]
+    );
+
+    for (const [ut, n] of Object.entries(toResurrect)) {
+      await client.query(
+        'UPDATE armies SET fallen_count = GREATEST(COALESCE(fallen_count, 0) - $1, 0) WHERE city_id = $2 AND unit_type = $3',
+        [n, b.city_id, ut]
+      );
+    }
+
+    await client.query(
+      `UPDATE buildings SET resurrect_ends_at = NOW() + ($1 || ' seconds')::interval, resurrect_units = $2 WHERE id = $3`,
+      [timeSec, JSON.stringify(toResurrect), buildingId]
+    );
+
+    await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+      [req.user.id, `Начато воскрешение: ${totalCount} воинов`]);
+
+    await client.query('COMMIT');
+    res.json({ success: true, timeSec, totalCount });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch {}
+    console.error('Ошибка воскрешения:', err);
+    res.status(500).json({ error: 'Ошибка воскрешения' });
+  } finally {
+    client.release();
+  }
+});
+
 // ============ ПРОИЗВОДСТВО РЕСУРСОВ (РАЗ В ЧАС) ============
+
+
 setInterval(async () => {
   try {
     const citiesRes = await pool.query(`
@@ -1930,6 +2094,31 @@ setInterval(async () => {
         [b.player_id, b.upgrade_to_level
           ? `Улучшено: ${b.type} (ур. ${b.upgrade_to_level})`
           : `Построено: ${b.type} (ур. ${b.level})`]);
+    }
+
+    // Завершение воскрешений в храме
+    const resDue = await pool.query(
+      `SELECT b.id, b.city_id, b.type, b.resurrect_units, c.player_id
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.type = 'temple' AND b.resurrect_ends_at IS NOT NULL AND b.resurrect_ends_at <= NOW()`
+    );
+    for (const b of resDue.rows) {
+      const units = b.resurrect_units || {};
+      for (const [ut, cnt] of Object.entries(units)) {
+        const n = Number(cnt);
+        if (!n || n <= 0) continue;
+        await pool.query(
+          `UPDATE armies SET count = count + $1 WHERE city_id = $2 AND unit_type = $3`,
+          [n, b.city_id, ut]
+        );
+      }
+      await pool.query(
+        'UPDATE buildings SET resurrect_ends_at = NULL, resurrect_units = NULL WHERE id = $1',
+        [b.id]
+      );
+      await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [b.player_id, 'Войска воскрешены в Храме']);
     }
   } catch (err) {
     console.error('Ошибка завершения строек:', err);
