@@ -126,7 +126,7 @@ const BUILDING_COSTS = {
   clan:      { stone: 30000, steel: 5000 },
   vault:     { wood: 100 },
   tavern:    { gold: 10000, wood: 20000, stone: 20000, steel: 3000 },
-  dungeon:   { wood: 100000, stone: 5000 },
+  dungeon:   { wood: 100000, stone: 50000 },
 
   servants:             { gold: 500, wood: 1000 },
   sword_academy:        { gold: 500, wood: 3000 },
@@ -166,7 +166,7 @@ const BUILDING_RULES = {
   clan:      { time: 21600, builders: 200 },
   vault:     { time: 80, builders: 200, maxPerCity: 1 },
   tavern:    { time: 86400, builders: 2000, maxPerCity: 1 },
-  dungeon:   { time: 216000, builders: 2000, maxPerCity: 1 },
+  dungeon:   { time: 259200, builders: 2000, maxPerCity: 1 },
 
   servants:             { time: 21600, builders: 200 },
   sword_academy:        { time: 21600, builders: 200 },
@@ -1666,6 +1666,64 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /АКАДЕМИЯ ОТКРЫТИЙ ====
+
+// ==== КАЗЕМАТЫ (уровни 2..7) ====
+    if (bType === 'dungeon') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const woodCosts = [100000, 110000, 120000, 130000, 140000, 160000];
+      const stoneCosts = [50000, 60000, 70000, 80000, 90000, 110000];
+      const steelCosts = [0, 0, 50, 50, 100, 200];
+      const timeHours = [96, 120, 144, 168, 192, 240];
+      const builderNums = [2500, 3000, 4000, 5000, 6000, 8000];
+
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costSteel > 0 && (city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+
+      await client.query(
+        'UPDATE cities SET wood = wood - $1, stone = stone - $2, steel = GREATEST(COALESCE(steel,0) - $3, 0) WHERE id = $4',
+        [costWood, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Казематы до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /КАЗЕМАТЫ ====
 
     // ==== ХРАМ (уровни 2..7) ====
         // ==== ДОМ РАЗВЕДЧИКОВ (уровни 2..7) ====
