@@ -113,6 +113,15 @@ const TRAIN_RULES = {
     baseTime: 10800,
     levelTimes: [10800, 9600, 8400, 7200, 6000, 4800, 3600],
   },
+  sky: {
+    gold: 32,
+    food: 32,
+    steel: 8,
+    population: 32,
+    needed: 0,
+    baseTime: 7200,
+    levelTimes: [7200, 6300, 5400, 4500, 3600, 2700, 2100],
+  },
   researcher: {
     gold: 10,
     food: 250,
@@ -1809,6 +1818,67 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
     // ==== /КАЗАРМА СТРЕЛКОВ ====
 
+    // ==== АКАДЕМИЯ НЕБЕС (уровни 2..7) ====
+    if (bType === 'sky_academy') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const goldCosts = [15000, 40000, 80000, 130000, 200000, 260000];
+      const woodCosts = [25000, 60000, 120000, 200000, 300000, 400000];
+      const stoneCosts = [25000, 60000, 120000, 200000, 300000, 400000];
+      const steelCosts = [8000, 20000, 40000, 70000, 110000, 150000];
+      const timeHours = [24, 48, 96, 144, 240, 300];
+      const builderNums = [1300, 1400, 1600, 1800, 2000, 2200];
+
+      const costGold = goldCosts[idx];
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if ((city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+
+      await client.query(
+        'UPDATE cities SET gold = GREATEST(COALESCE(gold,0) - $1, 0), wood = GREATEST(COALESCE(wood,0) - $2, 0), stone = GREATEST(COALESCE(stone,0) - $3, 0), steel = GREATEST(COALESCE(steel,0) - $4, 0) WHERE id = $5',
+        [costGold, costWood, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Академия небес до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /АКАДЕМИЯ НЕБЕС ====
+
     // ==== ХРАМ (уровни 2..7) ====
         // ==== ДОМ РАЗВЕДЧИКОВ (уровни 2..7) ====
     if (bType === 'scout_house') {
@@ -2251,6 +2321,39 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
+    if (unitType === 'sky') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const skyAcadRes = await client.query(
+        `SELECT b.id, b.level
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'sky_academy' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (skyAcadRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужна Академия небес' });
+      }
+      const skyAcad = skyAcadRes.rows[0];
+      const queueLimits = [5, 10, 15, 20, 25, 30, 35];
+      const limit = queueLimits[skyAcad.level - 1] || 35;
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'sky'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Нельзя тренировать более ${limit} Летающих. В очереди: ${inQueue}` });
+      }
+      levelForTime = skyAcad.level;
+    }
     if (unitType === 'archer') {
       if (!buildingId) {
         await client.query('ROLLBACK');
@@ -3181,7 +3284,7 @@ setInterval(async () => {
       const nextSec = remSec - (q.count - 1) * step;
       if (nextSec <= 0) {
         const finished = Math.min(q.count, Math.floor((-nextSec) / step) + 1);
-        if (q.unit_type === 'monk' || q.unit_type === 'archer') {
+        if (q.unit_type === 'monk' || q.unit_type === 'archer' || q.unit_type === 'sky') {
           await pool.query(
             'INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3) ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3',
             [q.city_id, q.unit_type, finished]
