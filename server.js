@@ -95,6 +95,15 @@ const TRAIN_RULES = {
     baseTime: 259200,
     levelTimes: [259200],
   },
+  monk: {
+    gold: 48,
+    food: 360,
+    steel: 56,
+    population: 16,
+    needed: 0,
+    baseTime: 27000,
+    levelTimes: [27000, 24600, 22200, 19800, 17400, 15000, 12600],
+  },
   researcher: {
     gold: 10,
     food: 250,
@@ -2172,6 +2181,39 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
+    if (unitType === 'monk') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const monRes = await client.query(
+        `SELECT b.id, b.level
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'monastery' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (monRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужен Монастырь' });
+      }
+      const mon = monRes.rows[0];
+      const queueLimits = [3, 5, 10, 15, 25, 35, 50];
+      const limit = queueLimits[mon.level - 1] || 50;
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'monk'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Нельзя тренировать более ${limit} Монахов. В очереди: ${inQueue}` });
+      }
+      levelForTime = mon.level;
+    }
     if (unitType === 'builder') {
       if (!buildingId) {
         await client.query('ROLLBACK');
@@ -2318,6 +2360,7 @@ app.post('/api/train', authenticateToken, async (req, res) => {
     const totalFood = (rule.food || 0) * cnt;
     const totalWood = (rule.wood || 0) * cnt;
     const totalStone = (rule.stone || 0) * cnt;
+    const totalSteel = (rule.steel || 0) * cnt;
 
     if (city.gold < totalGold) {
       await client.query('ROLLBACK');
@@ -2339,10 +2382,14 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Не хватает камня' });
     }
+    if (totalSteel > 0 && (city.steel || 0) < totalSteel) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает стали' });
+    }
 
     await client.query(
-      'UPDATE cities SET gold = gold - $1, population = population - $2, food = GREATEST(COALESCE(food,0) - $3, 0), wood = GREATEST(COALESCE(wood,0) - $4, 0), stone = GREATEST(COALESCE(stone,0) - $5, 0) WHERE id = $6',
-      [totalGold, totalPop, totalFood, totalWood, totalStone, city.id]
+      'UPDATE cities SET gold = gold - $1, population = population - $2, food = GREATEST(COALESCE(food,0) - $3, 0), wood = GREATEST(COALESCE(wood,0) - $4, 0), stone = GREATEST(COALESCE(stone,0) - $5, 0), steel = GREATEST(COALESCE(steel,0) - $6, 0) WHERE id = $7',
+      [totalGold, totalPop, totalFood, totalWood, totalStone, totalSteel, city.id]
     );
 
     let baseTime = rule.baseTime;
@@ -3031,10 +3078,17 @@ setInterval(async () => {
       const nextSec = remSec - (q.count - 1) * step;
       if (nextSec <= 0) {
         const finished = Math.min(q.count, Math.floor((-nextSec) / step) + 1);
-        await pool.query(
-          'UPDATE buildings SET trained_count = COALESCE(trained_count, 0) + $1 WHERE id = $2',
-          [finished, q.building_id]
-        );
+        if (q.unit_type === 'monk') {
+          await pool.query(
+            'INSERT INTO armies (city_id, unit_type, count) VALUES ($1, $2, $3) ON CONFLICT (city_id, unit_type) DO UPDATE SET count = armies.count + $3',
+            [q.city_id, 'monk', finished]
+          );
+        } else {
+          await pool.query(
+            'UPDATE buildings SET trained_count = COALESCE(trained_count, 0) + $1 WHERE id = $2',
+            [finished, q.building_id]
+          );
+        }
         const left = q.count - finished;
         if (left <= 0) {
           await pool.query('DELETE FROM training_queue WHERE id = $1', [q.id]);
