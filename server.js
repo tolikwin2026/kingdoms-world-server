@@ -86,6 +86,15 @@ const TRAIN_RULES = {
     baseTime: 10800,
     levelTimes: [10800, 9000, 7200, 5400, 3600, 3000, 2400],
   },
+  builder: {
+    gold: 1000,
+    wood: 1000,
+    stone: 1000,
+    population: 200,
+    needed: 0,
+    baseTime: 259200,
+    levelTimes: [259200],
+  },
   researcher: {
     gold: 10,
     food: 250,
@@ -165,7 +174,7 @@ const BUILDING_RULES = {
   sky_academy:          { time: 21600, builders: 1200 },
   archer_barracks:      { time: 43200, builders: 1400 },
   monastery:            { time: 86400, builders: 2000 },
-  construction_academy: { time: 21600, builders: 200 },
+  construction_academy: { time: 21600, builders: 200, maxPerCity: 1 },
   merchant_school:      { time: 3600, builders: 200 },
   scout_house:          { time: 3600, builders: 200 },
   watch_yard:           { time: 3600, builders: 250 },
@@ -828,6 +837,10 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
 
     const bType = building.type;
+    if (bType === 'construction_academy') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Строительная академия не улучшается' });
+    }
     const base = BUILDING_COSTS[bType];
     const rules = BUILDING_RULES[bType];
     if (!base || !rules) {
@@ -2096,6 +2109,40 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
+    if (unitType === 'builder') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const acadRes = await client.query(
+        `SELECT b.id, b.level, b.trained_count
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'construction_academy' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (acadRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужна Строительная академия' });
+      }
+      const sch = acadRes.rows[0];
+      levelForTime = 1;
+      const prepared = Number(sch.trained_count || 0);
+
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'builder'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (prepared + inQueue + cnt > 1) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Лимит застройщиков: 1. Подготовлено: ${prepared}, в очереди: ${inQueue}` });
+      }
+    }
+
     if (unitType === 'researcher') {
       if (!buildingId) {
         await client.query('ROLLBACK');
@@ -2206,6 +2253,8 @@ app.post('/api/train', authenticateToken, async (req, res) => {
     const totalGold = rule.gold * cnt;
     const totalPop = rule.population * cnt;
     const totalFood = (rule.food || 0) * cnt;
+    const totalWood = (rule.wood || 0) * cnt;
+    const totalStone = (rule.stone || 0) * cnt;
 
     if (city.gold < totalGold) {
       await client.query('ROLLBACK');
@@ -2219,10 +2268,18 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Не хватает еды' });
     }
+    if (totalWood > 0 && city.wood < totalWood) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает дерева' });
+    }
+    if (totalStone > 0 && city.stone < totalStone) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает камня' });
+    }
 
     await client.query(
-      'UPDATE cities SET gold = gold - $1, population = population - $2, food = GREATEST(COALESCE(food,0) - $3, 0) WHERE id = $4',
-      [totalGold, totalPop, totalFood, city.id]
+      'UPDATE cities SET gold = gold - $1, population = population - $2, food = GREATEST(COALESCE(food,0) - $3, 0), wood = GREATEST(COALESCE(wood,0) - $4, 0), stone = GREATEST(COALESCE(stone,0) - $5, 0) WHERE id = $6',
+      [totalGold, totalPop, totalFood, totalWood, totalStone, city.id]
     );
 
     let baseTime = rule.baseTime;
