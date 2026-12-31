@@ -86,6 +86,14 @@ const TRAIN_RULES = {
     baseTime: 10800,
     levelTimes: [10800, 9000, 7200, 5400, 3600, 3000, 2400],
   },
+  researcher: {
+    gold: 10,
+    food: 250,
+    population: 50,
+    needed: 0,
+    baseTime: 5400,
+    levelTimes: [5400, 4800, 4200, 3600, 3000, 2400, 1800],
+  },
 };
 
 // ============ ЦЕНЫ ЗДАНИЙ ============
@@ -316,6 +324,9 @@ async function initDB() {
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS resurrect_units JSONB DEFAULT NULL;
       ALTER TABLE armies ADD COLUMN IF NOT EXISTS fallen_count INTEGER DEFAULT 0;
       ALTER TABLE buildings ADD COLUMN IF NOT EXISTS workers INTEGER DEFAULT 0;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS research_active BOOLEAN DEFAULT FALSE;
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS research_speed TEXT DEFAULT 'normal';
+      ALTER TABLE buildings ADD COLUMN IF NOT EXISTS research_underground BOOLEAN DEFAULT FALSE;
 
       CREATE TABLE IF NOT EXISTS game_layout (
         id INTEGER PRIMARY KEY,
@@ -532,7 +543,8 @@ app.get('/api/state', authenticateToken, async (req, res) => {
               build_ends_at AT TIME ZONE 'UTC' AS build_ends_at,
               build_builders, build_needed, trained_count, scientists,
               resurrect_ends_at AT TIME ZONE 'UTC' AS resurrect_ends_at,
-              resurrect_units, workers
+              resurrect_units, workers,
+              research_active, research_speed, research_underground
        FROM buildings
        WHERE city_id IN (SELECT id FROM cities WHERE player_id = $1)
        ORDER BY id`,
@@ -1576,6 +1588,72 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
     // ==== /ДВОР ДОЗОРНЫХ ====
 
+    // ==== АКАДЕМИЯ ОТКРЫТИЙ (уровни 2..7) ====
+    if (bType === 'discovery_academy') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const goldCosts = [3000, 6000, 12000, 20000, 30000, 50000];
+      const stoneCosts = [5000, 10000, 20000, 35000, 50000, 80000];
+      const steelCosts = [0, 1000, 1500, 2000, 3000, 5000];
+      const crystalCosts = [0, 0, 0, 25, 50, 80];
+      const timeHours = [4, 8, 16, 24, 48, 72];
+      const builderNums = [400, 800, 1200, 1500, 2000, 3000];
+
+      const costGold = goldCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costSteel > 0 && (city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, stone = stone - $2, steel = GREATEST(COALESCE(steel,0) - $3, 0) WHERE id = $4',
+        [costGold, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Академия открытий до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /АКАДЕМИЯ ОТКРЫТИЙ ====
+
     // ==== ХРАМ (уровни 2..7) ====
         // ==== ДОМ РАЗВЕДЧИКОВ (уровни 2..7) ====
     if (bType === 'scout_house') {
@@ -2018,6 +2096,41 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
+    if (unitType === 'researcher') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const acadRes = await client.query(
+        `SELECT b.id, b.level, b.trained_count
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'discovery_academy' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (acadRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужна Академия открытий' });
+      }
+      const sch = acadRes.rows[0];
+      const limit = sch.level;
+      levelForTime = sch.level;
+      const prepared = Number(sch.trained_count || 0);
+
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'researcher'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (prepared + inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Лимит исследователей: ${limit} (уровень академии). Подготовлено: ${prepared}, в очереди: ${inQueue}` });
+      }
+    }
+
     if (unitType === 'watchman') {
       if (!buildingId) {
         await client.query('ROLLBACK');
@@ -2090,8 +2203,9 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       }
     }
 
-       const totalGold = rule.gold * cnt;
+    const totalGold = rule.gold * cnt;
     const totalPop = rule.population * cnt;
+    const totalFood = (rule.food || 0) * cnt;
 
     if (city.gold < totalGold) {
       await client.query('ROLLBACK');
@@ -2101,10 +2215,14 @@ app.post('/api/train', authenticateToken, async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Не хватает населения' });
     }
+    if (totalFood > 0 && city.food < totalFood) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Не хватает еды' });
+    }
 
     await client.query(
-      'UPDATE cities SET gold = gold - $1, population = population - $2 WHERE id = $3',
-      [totalGold, totalPop, city.id]
+      'UPDATE cities SET gold = gold - $1, population = population - $2, food = GREATEST(COALESCE(food,0) - $3, 0) WHERE id = $4',
+      [totalGold, totalPop, totalFood, city.id]
     );
 
     let baseTime = rule.baseTime;
@@ -3167,6 +3285,74 @@ app.post('/api/sawmill/workers', authenticateToken, async (req, res) => {
     console.error('Ошибка установки рабочих:', err);
     res.status(500).json({ error: 'Ошибка установки рабочих' });
   } finally { client.release(); }
+});
+
+// ============ АКАДЕМИЯ ОТКРЫТИЙ: УПРАВЛЕНИЕ ИССЛЕДОВАНИЯМИ ============
+app.post('/api/discovery/toggle', authenticateToken, async (req, res) => {
+  try {
+    const { buildingId } = req.body;
+    if (!buildingId) return res.status(400).json({ error: 'Не указано здание' });
+    const bRes = await pool.query(
+      `SELECT b.id, b.research_active
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND b.type = 'discovery_academy' AND c.player_id = $2`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) return res.status(404).json({ error: 'Академия не найдена' });
+    const cur = !!bRes.rows[0].research_active;
+    const next = !cur;
+    await pool.query('UPDATE buildings SET research_active = $1 WHERE id = $2', [next, buildingId]);
+    res.json({ success: true, research_active: next });
+  } catch (err) {
+    console.error('Ошибка toggle исследования:', err);
+    res.status(500).json({ error: 'Ошибка' });
+  }
+});
+
+app.post('/api/discovery/speed', authenticateToken, async (req, res) => {
+  try {
+    const { buildingId, speed } = req.body;
+    if (!buildingId || !speed) return res.status(400).json({ error: 'Не указаны параметры' });
+    if (!['slow','normal','fast'].includes(speed)) return res.status(400).json({ error: 'Неверная скорость' });
+    const bRes = await pool.query(
+      `SELECT b.id
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND b.type = 'discovery_academy' AND c.player_id = $2`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) return res.status(404).json({ error: 'Академия не найдена' });
+    await pool.query('UPDATE buildings SET research_speed = $1 WHERE id = $2', [speed, buildingId]);
+    res.json({ success: true, research_speed: speed });
+  } catch (err) {
+    console.error('Ошибка скорости исследования:', err);
+    res.status(500).json({ error: 'Ошибка' });
+  }
+});
+
+app.post('/api/discovery/underground', authenticateToken, async (req, res) => {
+  try {
+    const { buildingId, underground } = req.body;
+    if (!buildingId) return res.status(400).json({ error: 'Не указано здание' });
+    const bRes = await pool.query(
+      `SELECT b.id, b.research_active
+       FROM buildings b
+       JOIN cities c ON c.id = b.city_id
+       WHERE b.id = $1 AND b.type = 'discovery_academy' AND c.player_id = $2`,
+      [buildingId, req.user.id]
+    );
+    if (bRes.rows.length === 0) return res.status(404).json({ error: 'Академия не найдена' });
+    if (bRes.rows[0].research_active) {
+      return res.status(400).json({ error: 'Нельзя изменить, пока идут исследования' });
+    }
+    const val = !!underground;
+    await pool.query('UPDATE buildings SET research_underground = $1 WHERE id = $2', [val, buildingId]);
+    res.json({ success: true, research_underground: val });
+  } catch (err) {
+    console.error('Ошибка подземелья:', err);
+    res.status(500).json({ error: 'Ошибка' });
+  }
 });
 
 // ============ ЭТАЛОН РАСКЛАДКИ ГОРОДА ============
