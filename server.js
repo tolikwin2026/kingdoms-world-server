@@ -1677,21 +1677,26 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       const idx = newLevel - 2;
       const woodCosts = [100000, 110000, 120000, 130000, 140000, 160000];
       const stoneCosts = [50000, 60000, 70000, 80000, 90000, 110000];
-      const steelCosts = [0, 0, 50, 50, 100, 200];
+      const crystalCosts = [0, 0, 0, 0, 100, 150];
       const timeHours = [96, 120, 144, 168, 192, 240];
       const builderNums = [2500, 3000, 4000, 5000, 6000, 8000];
 
       const costWood = woodCosts[idx];
       const costStone = stoneCosts[idx];
-      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
 
       if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
       if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
-      if (costSteel > 0 && (city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
 
       await client.query(
-        'UPDATE cities SET wood = wood - $1, stone = stone - $2, steel = GREATEST(COALESCE(steel,0) - $3, 0) WHERE id = $4',
-        [costWood, costStone, costSteel, city.id]
+        'UPDATE cities SET wood = wood - $1, stone = stone - $2 WHERE id = $3',
+        [costWood, costStone, city.id]
       );
 
       let used = (buildersUsed === undefined || buildersUsed === null)
