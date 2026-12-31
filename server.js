@@ -1909,8 +1909,8 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       const woodCosts = [3000, 7000, 15000, 25000, 40000, 60000];
       const stoneCosts = [2000, 5000, 10000, 18000, 30000, 50000];
       const steelCosts = [500, 1000, 2000, 4000, 7000, 12000];
-      const timeHours = [4, 8, 16, 32, 48, 72];
-      const builderNums = [200, 300, 400, 600, 800, 1000];
+      const timeHours = [12, 24, 48, 96, 192, 384];
+      const builderNums = [300, 400, 600, 800, 1000, 1200];
 
       const costGold = goldCosts[idx];
       const costWood = woodCosts[idx];
