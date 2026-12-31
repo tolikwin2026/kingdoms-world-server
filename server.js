@@ -837,9 +837,9 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
     }
 
     const bType = building.type;
-    if (bType === 'construction_academy') {
+    if (bType === 'construction_academy' || bType === 'tavern') {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Строительная академия не улучшается' });
+      return res.status(400).json({ error: bType === 'tavern' ? 'Трактир не улучшается' : 'Строительная академия не улучшается' });
     }
     const base = BUILDING_COSTS[bType];
     const rules = BUILDING_RULES[bType];
