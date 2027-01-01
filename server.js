@@ -2479,8 +2479,8 @@ app.post('/api/train', authenticateToken, async (req, res) => {
         return res.status(400).json({ error: 'Нужна Академия меча' });
       }
       const sword = swordRes.rows[0];
-      const queueLimits = [20, 30, 45, 60, 80, 100, 125];
-      const limit = queueLimits[sword.level - 1] || 125;
+      const queueLimits = [20, 30, 45, 60, 80, 100, 150];
+      const limit = queueLimits[sword.level - 1] || 150;
       const queueRes = await client.query(
         `SELECT COALESCE(SUM(count), 0) AS cnt
          FROM training_queue
@@ -2546,8 +2546,8 @@ app.post('/api/train', authenticateToken, async (req, res) => {
         return res.status(400).json({ error: 'Нужна Академия небес' });
       }
       const skyAcad = skyAcadRes.rows[0];
-      const queueLimits = [5, 10, 15, 20, 25, 30, 35];
-      const limit = queueLimits[skyAcad.level - 1] || 35;
+      const queueLimits = [5, 10, 15, 20, 30, 50, 75];
+      const limit = queueLimits[skyAcad.level - 1] || 75;
       const queueRes = await client.query(
         `SELECT COALESCE(SUM(count), 0) AS cnt
          FROM training_queue
