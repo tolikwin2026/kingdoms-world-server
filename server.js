@@ -384,7 +384,7 @@ async function initDB() {
       ALTER TABLE cities ALTER COLUMN storage_limit SET DEFAULT 10000;
       ALTER TABLE cities ALTER COLUMN max_population SET DEFAULT 300;
       UPDATE cities SET storage_limit = GREATEST(storage_limit, 10000 + (level - 1) * 2000);
-      UPDATE cities SET max_population = GREATEST(max_population, 300 + (level - 1) * 100);
+      UPDATE cities SET max_population = GREATEST(max_population, CASE level WHEN 1 THEN 300 WHEN 2 THEN 500 WHEN 3 THEN 800 WHEN 4 THEN 1200 WHEN 5 THEN 1600 ELSE 1600 END);
 
       CREATE INDEX IF NOT EXISTS idx_territories_origin
         ON territories(world_id, origin_x, origin_y);
