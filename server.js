@@ -201,7 +201,7 @@ const BUILDING_RULES = {
   barracks:  { time: 21600, builders: 200 },
   warehouse: { time: 90, builders: 50 },
   alchemist: { time: 80, builders: 75 },
-  market:    { time: 90, builders: 50, maxPerCity: 1 },
+  market:    { time: 100, builders: 50, maxPerCity: 1 },
   tower:     { time: 21600, builders: 500 },
   spy:       { time: 21600, builders: 200 },
 
@@ -2199,6 +2199,75 @@ if (bType === 'temple') {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /ЛАБОРАТОРИЯ АЛХИМИКА ====
+
+    // ==== РЫНОК (уровни 2..7) ====
+    if (bType === 'market') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const goldCosts = [1000, 3000, 6000, 10000, 15000, 20000];
+      const woodCosts = [2000, 6000, 12000, 18000, 25000, 35000];
+      const stoneCosts = [2000, 6000, 12000, 18000, 25000, 35000];
+      const steelCosts = [100, 300, 600, 1200, 2000, 3000];
+      const crystalCosts = [0, 0, 0, 0, 15, 30];
+      const timeHours = [2, 4, 8, 16, 32, 64];
+      const builderNums = [200, 400, 700, 1000, 1500, 2000];
+
+      const costGold = goldCosts[idx];
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if ((city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, wood = wood - $2, stone = stone - $3, steel = GREATEST(COALESCE(steel,0) - $4, 0) WHERE id = $5',
+        [costGold, costWood, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Рынок до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /РЫНОК ====
 
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
