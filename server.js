@@ -412,7 +412,14 @@ async function initDB() {
       );
 
       WITH th AS (
-        SELECT c.id AS city_id, COALESCE(300 + (MAX(b.level) - 1) * 100, 300) AS th_pop
+     SELECT c.id AS city_id, CASE COALESCE(MAX(b.level), 1)
+  WHEN 1 THEN 300
+  WHEN 2 THEN 500
+  WHEN 3 THEN 800
+  WHEN 4 THEN 1200
+  WHEN 5 THEN 1600
+  ELSE 1600
+END AS th_pop
         FROM cities c
         LEFT JOIN buildings b ON b.city_id = c.id AND b.type = 'townhall'
         GROUP BY c.id
