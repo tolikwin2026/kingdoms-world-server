@@ -43,7 +43,14 @@ async function recomputeStorageLimit(cityId) {
 async function recomputeMaxPopulation(cityId) {
   await pool.query(`
     WITH th AS (
-      SELECT COALESCE(300 + (MAX(level) - 1) * 100, 300) AS th_pop
+      SELECT CASE COALESCE(MAX(level), 1)
+  WHEN 1 THEN 300
+  WHEN 2 THEN 500
+  WHEN 3 THEN 800
+  WHEN 4 THEN 1200
+  WHEN 5 THEN 1600
+  ELSE 1600
+END AS th_pop
       FROM buildings WHERE city_id = $1 AND type = 'townhall'
     ),
         hs AS (
