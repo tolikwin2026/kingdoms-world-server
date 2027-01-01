@@ -2481,8 +2481,9 @@ app.post('/api/train', authenticateToken, async (req, res) => {
     if (!rule) return res.status(400).json({ error: 'Неизвестный тип юнита' });
 
     const cnt = Math.floor(Number(count));
-    if (!Number.isFinite(cnt) || cnt < 1 || cnt > 100) {
-      return res.status(400).json({ error: 'Количество от 1 до 100' });
+    const maxCount = unitType === 'servants' ? 300 : 100;
+    if (!Number.isFinite(cnt) || cnt < 1 || cnt > maxCount) {
+      return res.status(400).json({ error: `Количество от 1 до ${maxCount}` });
     }
 
     await client.query('BEGIN');
