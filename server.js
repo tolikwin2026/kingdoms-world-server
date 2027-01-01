@@ -909,6 +909,62 @@ app.post('/api/upgrade', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Неизвестный тип здания' });
     }
 
+    // ==== РАТУША (уровни 2..5) ====
+    if (bType === 'townhall') {
+      const newLevel = building.level + 1;
+      if (newLevel > 5) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 5' });
+      }
+      const idx = newLevel - 2;
+      const costs = [1000, 2000, 4000, 8000];
+      const costGold = costs[idx];
+      const costWood = costs[idx];
+      const costStone = costs[idx];
+      const builderNums = [50, 70, 100, 150];
+      const timeSecs = [100, 720, 10800, 86400];
+      const need = builderNums[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, wood = wood - $2, stone = stone - $3 WHERE id = $4',
+        [costGold, costWood, costStone, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, need)
+        : Math.min(Number(buildersUsed), need);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeSecs[idx] * need / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, need, newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Ратуша до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /РАТУША ====
+
     // ==== КУПЕЧЕСКОЕ УЧИЛИЩЕ (уровни 2..7) ====
     if (bType === 'merchant_school') {
       const newLevel = building.level + 1;
@@ -3764,6 +3820,31 @@ setInterval(async () => {
       if (city.bonus_population) popGrowth *= Number(city.bonus_population);
 
       const storageLimit = Math.floor(city.storage_limit * (Number(city.bonus_storage) || 1));
+      const SALARY_RATES = { servants: 0.1, warrior: 0.4, cavalry: 0.6, sky: 0.7, archer: 0.9, monk: 6.1 };
+      const armiesRows = await pool.query('SELECT unit_type, count FROM armies WHERE city_id = $1', [city.id]);
+      let soldierPay = 0;
+      for (const ar of armiesRows.rows) {
+        const rate = SALARY_RATES[ar.unit_type];
+        if (rate) soldierPay += rate * (Number(ar.count) || 0);
+      }
+      soldierPay = Math.floor(soldierPay);
+      if (soldierPay > 0) {
+        const ng = (Number(city.gold) || 0) - soldierPay;
+        if (ng < 0) {
+          await pool.query('UPDATE cities SET gold = 0 WHERE id = $1', [city.id]);
+          for (const ar of armiesRows.rows) {
+            const rate = SALARY_RATES[ar.unit_type] || 0;
+            if (rate) {
+              const desert = Math.ceil((soldierPay - (Number(city.gold) || 0)) / rate);
+              await pool.query('UPDATE armies SET count = GREATEST(count - $1, 0) WHERE city_id = $2 AND unit_type = $3', [desert, city.id, ar.unit_type]);
+            }
+          }
+          await pool.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+            [city.player_id, 'Не хватило золота на жалование — часть войск дезертировала']);
+        } else {
+          await pool.query('UPDATE cities SET gold = $1 WHERE id = $2', [ng, city.id]);
+        }
+      }
       const foodLimit = Math.floor(storageLimit * 0.3);
       const steelLimit = Math.floor(storageLimit * 0.3);
 
@@ -3771,7 +3852,7 @@ setInterval(async () => {
         `UPDATE cities SET 
           gold = CASE
             WHEN gold >= $2 THEN GREATEST(gold - CEIL((gold - $2) * 0.02), $2)
-            ELSE LEAST(gold + $1, $2)
+            ELSE GREATEST(LEAST(gold + $1, $2), 0)
           END,
           wood = CASE
             WHEN wood >= $2 THEN GREATEST(wood - CEIL((wood - $2) * 0.02), $2)
@@ -3798,7 +3879,7 @@ setInterval(async () => {
             ELSE LEAST(population + $10, max_population)
           END
          WHERE id = $11`,
-        [Math.floor(gold), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
+        [Math.floor((Number(city.gold) || 0) - (Number(city.soldier_pay) || 0)), storageLimit, Math.floor(wood), Math.floor(stone), Math.floor(food), foodLimit, Math.floor(science), Math.floor(steel), steelLimit, Math.floor(popGrowth), city.id]
       );
     }
   } catch (err) {
