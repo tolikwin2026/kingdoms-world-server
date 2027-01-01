@@ -225,7 +225,7 @@ const BUILDING_RULES = {
   diplomacy: { time: 3600, builders: 100, maxPerCity: 1 },
   temple:    { time: 3600, builders: 200, maxPerCity: 1 },
   clan:      { time: 21600, builders: 200 },
-  vault:     { time: 80, builders: 200, maxPerCity: 1 },
+  vault:     { time: 100, builders: 200, maxPerCity: 1 },
   tavern:    { time: 86400, builders: 2000, maxPerCity: 1 },
   dungeon:   { time: 259200, builders: 2000, maxPerCity: 1 },
 
@@ -2398,6 +2398,75 @@ if (bType === 'temple') {
       return res.json({ success: true, timeSec, newLevel });
     }
     // ==== /ПАЛАТА ОТРАЖЕНИЙ ====
+
+    // ==== ХРАНИЛИЩЕ ЦЕННОСТЕЙ (уровни 2..7) ====
+    if (bType === 'vault') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const goldCosts = [30000, 45000, 60000, 75000, 90000, 100000];
+      const woodCosts = [40000, 90000, 160000, 250000, 360000, 500000];
+      const stoneCosts = [40000, 90000, 160000, 250000, 360000, 500000];
+      const steelCosts = [6000, 14000, 25000, 40000, 65000, 100000];
+      const crystalCosts = [0, 0, 0, 0, 250, 500];
+      const timeHours = [24, 48, 96, 144, 192, 240];
+      const builderNums = [3000, 4000, 5000, 6000, 7500, 9000];
+
+      const costGold = goldCosts[idx];
+      const costWood = woodCosts[idx];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
+
+      if (city.gold < costGold) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает золота' }); }
+      if (city.wood < costWood) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает дерева' }); }
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if ((city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+
+      await client.query(
+        'UPDATE cities SET gold = gold - $1, wood = wood - $2, stone = stone - $3, steel = GREATEST(COALESCE(steel,0) - $4, 0) WHERE id = $5',
+        [costGold, costWood, costStone, costSteel, city.id]
+      );
+
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, builderNums[idx])
+        : Math.min(Number(buildersUsed), builderNums[idx]);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * builderNums[idx] / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+
+      await client.query(
+        `UPDATE buildings SET
+           build_started_at = NOW(),
+           build_ends_at = NOW() + ($1 || ' seconds')::interval,
+           build_builders = $2,
+           build_needed = $3,
+           upgrade_to_level = $4
+         WHERE id = $5`,
+        [timeSec, used, builderNums[idx], newLevel, building.id]
+      );
+
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Хранилище ценностей до ур. ${newLevel}`]);
+
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /ХРАНИЛИЩЕ ЦЕННОСТЕЙ ====
 
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
