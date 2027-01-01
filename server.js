@@ -74,6 +74,14 @@ const TRAIN_RULES = {
     baseTime: 1800,
     levelTimes: [1800, 1620, 1440, 1260, 1080, 900, 720],
   },
+  seer: {
+    gold: 10,
+    food: 10,
+    population: 20,
+    needed: 0,
+    baseTime: 500,
+    levelTimes: [500, 300, 180, 50, 15, 10, 5],
+  },
   merchant: {
     gold: 1000,
     population: 100,
@@ -2269,6 +2277,57 @@ if (bType === 'temple') {
     }
     // ==== /РЫНОК ====
 
+    // ==== СВЯТИЛИЩЕ ВИДЕНИЙ (уровни 2..7) ====
+    if (bType === 'vision_sanctuary') {
+      const newLevel = building.level + 1;
+      if (newLevel > 7) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Максимальный уровень — 7' });
+      }
+      const idx = newLevel - 2;
+      const stoneCosts = [800, 1600, 3000, 5000, 8000, 12000];
+      const steelCosts = [0, 200, 200, 400, 800, 1500];
+      const crystalCosts = [0, 0, 0, 0, 30, 60];
+      const timeHours = [12, 18, 24, 30, 36, 42];
+      const builderNums = [400, 600, 800, 1000, 1200, 1500];
+      const costStone = stoneCosts[idx];
+      const costSteel = steelCosts[idx];
+      const costCrystals = crystalCosts[idx];
+      const need = builderNums[idx];
+      if (city.stone < costStone) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает камня' }); }
+      if (costSteel > 0 && (city.steel || 0) < costSteel) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает стали' }); }
+      if (costCrystals > 0) {
+        const pRes = await client.query('SELECT crystals FROM players WHERE id = $1', [req.user.id]);
+        const cr = pRes.rows[0]?.crystals || 0;
+        if (cr < costCrystals) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Не хватает кристаллов' }); }
+        await client.query('UPDATE players SET crystals = crystals - $1 WHERE id = $2', [costCrystals, req.user.id]);
+      }
+      await client.query(
+        'UPDATE cities SET stone = stone - $1, steel = GREATEST(COALESCE(steel,0) - $2, 0) WHERE id = $3',
+        [costStone, costSteel, city.id]
+      );
+      let used = (buildersUsed === undefined || buildersUsed === null)
+        ? Math.min(city.population, need)
+        : Math.min(Number(buildersUsed), need);
+      if (used > city.population) used = city.population;
+      if (used <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно выделить хотя бы одного строителя' });
+      }
+      const timeSec = Math.max(1, Math.round(timeHours[idx] * 3600 * need / used));
+      await client.query('UPDATE cities SET population = population - $1 WHERE id = $2', [used, city.id]);
+      await client.query(
+        `UPDATE buildings SET build_started_at = NOW(), build_ends_at = NOW() + ($1 || ' seconds')::interval,
+         build_builders = $2, build_needed = $3, upgrade_to_level = $4 WHERE id = $5`,
+        [timeSec, used, need, newLevel, building.id]
+      );
+      await client.query('INSERT INTO event_log (player_id, message) VALUES ($1, $2)',
+        [req.user.id, `Начато улучшение: Святилище видений до ур. ${newLevel}`]);
+      await client.query('COMMIT');
+      return res.json({ success: true, timeSec, newLevel });
+    }
+    // ==== /СВЯТИЛИЩЕ ВИДЕНИЙ ====
+
     const multiplier = building.level === 0 ? 1 : building.level * 0.8;
     const cost = {};
     for (const [resName, val] of Object.entries(base)) {
@@ -2494,6 +2553,41 @@ app.post('/api/train', authenticateToken, async (req, res) => {
     }
 
     let levelForTime = 1;
+
+    if (unitType === 'seer') {
+      if (!buildingId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Не указано здание' });
+      }
+      const sanctuaryRes = await client.query(
+        `SELECT b.id, b.level, b.trained_count
+         FROM buildings b
+         JOIN cities c ON c.id = b.city_id
+         WHERE c.player_id = $1 AND b.id = $2 AND b.type = 'vision_sanctuary' AND b.level > 0
+         LIMIT 1`,
+        [req.user.id, buildingId]
+      );
+      if (sanctuaryRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Нужно Святилище видений' });
+      }
+      const sanctuary = sanctuaryRes.rows[0];
+      const limits = [4, 6, 8, 10, 12, 14, 16];
+      const limit = limits[Math.max(0, Math.min(6, Number(sanctuary.level) - 1))];
+      levelForTime = sanctuary.level;
+      const prepared = Number(sanctuary.trained_count || 0);
+      const queueRes = await client.query(
+        `SELECT COALESCE(SUM(count), 0) AS cnt
+         FROM training_queue
+         WHERE building_id = $1 AND unit_type = 'seer'`,
+        [buildingId]
+      );
+      const inQueue = Number(queueRes.rows[0]?.cnt || 0);
+      if (prepared + inQueue + cnt > limit) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `Лимит провидцев: ${limit}. Подготовлено: ${prepared}, в очереди: ${inQueue}` });
+      }
+    }
 
     if (unitType === 'merchant') {
       if (!buildingId) {
